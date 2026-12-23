@@ -1,0 +1,320 @@
+/// A proof that two copies never lead at once: every state that this model of `leader.blood` can reach is
+/// checked, not a sample of them.
+///
+/// Up to three copies compete for one lease. Any request or reply can be slow or lost, and a write can
+/// reach the server long after its sender gave up on it. A copy can finish or be stopped at any moment,
+/// and come back under a new name. When to stop, sleep and take over is decided by the real functions:
+/// `may_lead`, `nap_ns` and `is_free`.
+///
+/// What it takes for granted:
+///
+/// - The API server changes an object only if the version is the one that was read.
+/// - Every machine's clock runs at the same speed. They needn't agree on the time.
+/// - Work stops the moment it's cancelled. In reality it takes a little while, and the gap between
+///   `renew_deadline_ms` and `lease_ms` has to cover both that and any difference in speed.
+/// - Time moves in whole ticks, and the lease lasts a few of them.
+namespace kube.runtime
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Role { Waiting, Leading, Stopped }
+
+/// How far an attempt to take or renew the lease has got.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Step {
+    None,
+    /// Asked for the lease.
+    Asked,
+    /// The server has read it, and the answer is on its way.
+    Read,
+    /// Sent the write.
+    Sent,
+    /// The server has dealt with the write, and the answer is on its way.
+    Written,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct Rival {
+    role: Role,
+    step: Step,
+    /// Ticks since the attempt began, since the last successful one began, and since the lease was first
+    /// seen as it was last seen.
+    tried: u8,
+    renewed: u8,
+    watched: u8,
+    /// How long it still sleeps, as a leader.
+    nap: u8,
+    /// Whether the version seen last is still the current one.
+    fresh: bool,
+    /// About the attempt: who held the lease when it was read, for how long, whether that version had been
+    /// seen before, whether it's still current, and whether the write worked.
+    holder: u8,
+    promise: u8,
+    known: bool,
+    current: bool,
+    won: bool,
+    /// A write that it gave up on, but that can still arrive and work.
+    ghost: bool,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct World {
+    /// 0 for nobody, or a copy's number plus one.
+    holder: u8,
+    promise: u8,
+    copies: [Rival; 3],
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum What { Begin, ServerReads, Decide, ServerWrites, Hear, GiveUp, GhostLands, Deadline, Finish, Release, Return }
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Move { Tick, Do { what: What, who: u8 } }
+
+/// Mistakes that the proof has to notice. The first two were real.
+@derive(Eq, Copy)
+priv enum Slip { None, LateReply, LongNap, TakesTooSoon, WritesAnyway, KeepsGoing }
+
+/// What to look for. The last two are there to show that the model does get somewhere.
+@derive(Eq, Copy)
+priv enum Goal { OneLeader, NobodyLeads, NoSecondReign }
+
+priv struct Race {
+    n: u8,
+    /// Lease, renew deadline and retry of each copy, in ticks.
+    times: [(u8, u8, u8); 3],
+    slip: Slip,
+    goal: Goal,
+}
+
+priv const NOW: u64 = 1_000_000_000
+
+/// When something happened that's `age` ticks old. A tick is a millisecond.
+priv fn ago(age: u8) -> u64 { NOW - age.to_u64() * 1_000_000 }
+
+priv fn election(m: Race, i: u64) -> Election {
+    let t = m.times[i]
+    Election { ns: "", name: "", identity: "${i + 1}", lease_ms: t.0.to_u64(), renew_deadline_ms: t.1.to_u64(), retry_ms: t.2.to_u64() }
+}
+
+priv fn newcomer() -> Rival {
+    Rival { role: .Waiting, step: .None, tried: 0, renewed: 0, watched: 0, nap: 0, fresh: false, holder: 0, promise: 0, known: false, current: false, won: false, ghost: false }
+}
+
+priv fn nap_of(m: Race, i: u64, renewed: u8) -> u8 {
+    if m.slip == .LongNap { return m.times[i].2 }
+    (nap_ns(election(m, i), ago(renewed), NOW) / 1_000_000).to_u8()
+}
+
+priv fn in_time(m: Race, i: u64, age: u8) -> bool { may_lead(election(m, i), ago(age), NOW) }
+
+/// The lease changed, so every version that anyone has read is out of date.
+priv fn changed(w: World, holder: u8, promise: u8) -> World {
+    let n = w
+    n.holder = holder
+    n.promise = promise
+    for i in 0..3 {
+        n.copies[i].fresh = false
+        n.copies[i].current = false
+        n.copies[i].ghost = false
+    }
+    n
+}
+
+/// The attempt is over, one way or another.
+priv fn over(c: Rival) -> Rival {
+    let n = c
+    n.step = .None
+    n.tried = 0
+    n.holder = 0
+    n.promise = 0
+    n.known = false
+    n.current = false
+    n.won = false
+    n
+}
+
+/// Leaves the attempt. A write that's under way may still arrive.
+priv fn abandon(c: Rival) -> Rival {
+    let n = over(c)
+    n.ghost = c.ghost || (c.step == .Sent && c.current)
+    n
+}
+
+/// Forgets what no longer matters, so that states that are really the same are counted once.
+priv fn tidy(c: Rival) -> Rival {
+    let n = c
+    if n.role != .Leading { n.renewed = 0; n.nap = 0 }
+    if n.role == .Stopped { n = Rival { ghost: n.ghost, role: .Stopped, ..newcomer() } }
+    if !n.fresh && !(n.step == .Read && n.known) { n.watched = 0 }
+    n
+}
+
+priv fn act(m: Race, w: World, what: What, i: u64) -> Option<World> {
+    let c = w.copies[i]
+    let me = i.to_u8() + 1
+    let n = w
+    match what {
+        .Begin => {
+            let may = c.role == .Waiting || (c.role == .Leading && c.nap == 0 && (in_time(m, i, c.renewed) || m.slip == .KeepsGoing))
+            if c.step != .None || !may { return .None }
+            n.copies[i].step = .Asked
+            n.copies[i].tried = 0
+        },
+        .ServerReads => {
+            if c.step != .Asked { return .None }
+            n.copies[i].step = .Read
+            n.copies[i].holder = w.holder
+            n.copies[i].promise = w.promise
+            n.copies[i].known = c.fresh
+            n.copies[i].current = true
+        },
+        .Decide => {
+            if c.step != .Read { return .None }
+            if !c.known {
+                n.copies[i].watched = 0
+                n.copies[i].fresh = c.current
+            }
+            let holder = if c.holder == 0 { "" } else { "${c.holder}" }
+            let free = is_free(election(m, i), holder, c.promise.to_u64(), ago(n.copies[i].watched), NOW)
+            if m.slip == .TakesTooSoon && n.copies[i].watched >= m.times[i].1 { free = true }
+            if free { n.copies[i].step = .Sent } else {
+                n.copies[i] = over(n.copies[i])
+                // Someone else has it, so a leader has lost it.
+                if c.role == .Leading { n.copies[i].role = .Stopped }
+            }
+        },
+        .ServerWrites => {
+            if c.step != .Sent { return .None }
+            let works = c.current || m.slip == .WritesAnyway
+            if works { n = changed(w, me, m.times[i].0) }
+            n.copies[i].step = .Written
+            n.copies[i].won = works
+        },
+        .Hear => {
+            if c.step != .Written { return .None }
+            n.copies[i] = over(c)
+            if c.role == .Waiting {
+                if c.won && (in_time(m, i, c.tried) || m.slip == .LateReply) {
+                    n.copies[i].role = .Leading
+                    n.copies[i].renewed = c.tried
+                    n.copies[i].nap = nap_of(m, i, c.tried)
+                }
+            } else {
+                if c.won { n.copies[i].renewed = c.tried }
+                n.copies[i].nap = nap_of(m, i, n.copies[i].renewed)
+            }
+        },
+        .GiveUp => {
+            if c.step == .None { return .None }
+            n.copies[i] = abandon(c)
+            if c.role == .Leading { n.copies[i].nap = nap_of(m, i, c.renewed) }
+        },
+        .GhostLands => {
+            if !c.ghost { return .None }
+            n = changed(w, me, m.times[i].0)
+        },
+        .Deadline => {
+            if c.role != .Leading || in_time(m, i, c.renewed) || (c.step == .None && c.nap > 0) { return .None }
+            n.copies[i] = abandon(c)
+            n.copies[i].role = .Stopped
+        },
+        .Finish => {
+            if c.role != .Leading { return .None }
+            n.copies[i] = abandon(c)
+            n.copies[i].role = .Stopped
+        },
+        // `resign`: it reads the lease, and gives it up if it's still ours and nothing has changed since.
+        .Release => {
+            if c.role != .Stopped || w.holder != me { return .None }
+            n = changed(w, 0, 0)
+        },
+        // A new process has a new name, so nothing may be left of the old one.
+        .Return => {
+            if c.role != .Stopped || c.ghost || w.holder == me { return .None }
+            n.copies[i] = newcomer()
+        },
+    }
+    for k in 0..3 { n.copies[k] = tidy(n.copies[k]) }
+    .Some(n)
+}
+
+/// Time passes, unless a leader has something to do right now.
+priv fn tick(m: Race, w: World) -> Option<World> {
+    let n = w
+    // Beyond the longest lease, older makes no difference.
+    let cap = std.num.max<u8>(m.times[0].0, std.num.max<u8>(m.times[1].0, m.times[2].0))
+    for i in 0..m.n.to_u64() {
+        let c = w.copies[i]
+        if c.role == .Leading && m.slip != .KeepsGoing {
+            if c.step == .None && c.nap == 0 { return .None }
+            // The call is cut off at the deadline.
+            if c.step != .None && !in_time(m, i, c.renewed) { return .None }
+        }
+        n.copies[i].tried = if c.step == .None { 0 } else { std.num.min<u8>(c.tried + 1, cap) }
+        n.copies[i].renewed = std.num.min<u8>(c.renewed + 1, cap)
+        n.copies[i].watched = std.num.min<u8>(c.watched + 1, cap)
+        if c.nap > 0 { n.copies[i].nap = c.nap - 1 }
+        n.copies[i] = tidy(n.copies[i])
+    }
+    .Some(n)
+}
+
+impl verify.Model<World, Move> for Race {
+    fn init(m: Race, mut out: Vec<World>) { out.push(World { holder: 0, promise: 0, copies: [newcomer(); 3] }) }
+    fn actions(m: Race, w: World, mut out: Vec<Move>) {
+        out.push(.Tick)
+        for who in 0..m.n {
+            for what in [What.Begin, .ServerReads, .Decide, .ServerWrites, .Hear, .GiveUp, .GhostLands, .Deadline, .Finish, .Release, .Return] { out.push(.Do { what, who }) }
+        }
+    }
+    fn step(m: Race, w: World, a: Move) -> Option<World> {
+        match a { .Tick => tick(m, w), .Do { what, who } => act(m, w, what, who.to_u64()) }
+    }
+    fn check(m: Race, w: World, mut out: Vec<verify.FailureId>) {
+        let leading: u64 = 0
+        for c in w.copies { if c.role == .Leading { leading += 1 } }
+        let bad = match m.goal {
+            .OneLeader => leading > 1,
+            .NobodyLeads => leading > 0,
+            .NoSecondReign => w.copies[1].role == .Leading && w.copies[0].role == .Stopped,
+        }
+        if bad { out.push(verify.FailureId.invariant("lead", .Custom("goal"))) }
+    }
+}
+
+/// Runs through every state there is.
+priv fn search(n: u8, times: [(u8, u8, u8); 3], slip: Slip, goal: Goal) -> verify.Proof<Move> {
+    verify.spec<Race, World, Move>(Race { n, times, slip, goal }).try_explore(.{ name: "leader", deadlock: true }).verdict
+}
+
+priv fn all_the_same(t: (u8, u8, u8)) -> [(u8, u8, u8); 3] { [t, t, t] }
+
+test "two copies never lead at once" {
+    // Lease, renew deadline and retry. The tightest that are allowed, and some that aren't so tight.
+    for t in [(3u8, 2u8, 1u8), (4, 3, 2), (4, 3, 1), (4, 2, 1), (5, 4, 3)] { search(2, all_the_same(t), .None, .OneLeader).assert_proved() }
+}
+
+test "nor do copies with different settings, as during an upgrade" {
+    search(2, [(5, 4, 1), (3, 2, 1), (3, 2, 1)], .None, .OneLeader).assert_proved()
+    search(2, [(4, 3, 2), (3, 2, 1), (3, 2, 1)], .None, .OneLeader).assert_proved()
+}
+
+/// Five million states: about ten seconds with `--release`, and a few minutes without.
+@tag("slow")
+@timeout(ms: 900000)
+test "nor do three copies" { search(3, all_the_same((3, 2, 1)), .None, .OneLeader).assert_proved() }
+
+test "the model gets somewhere, and notices mistakes" {
+    let tight = all_the_same((4, 3, 2))
+    let bad: Option<verify.FailureKind> = .Some(.Custom("goal"))
+    verify.assert_all_break([
+        verify.breaks("someone leads", search(2, tight, .None, .NobodyLeads), kind: bad.clone()),
+        verify.breaks("another leads after that", search(2, tight, .None, .NoSecondReign), kind: bad.clone()),
+        // These two were in the first version of `leader.blood`.
+        verify.breaks("leads on a grant that's too old", search(2, tight, .LateReply, .OneLeader), kind: bad.clone()),
+        verify.breaks("sleeps past its deadline", search(2, tight, .LongNap, .OneLeader), kind: bad.clone()),
+        verify.breaks("takes the lease too soon", search(2, tight, .TakesTooSoon, .OneLeader), kind: bad.clone()),
+        verify.breaks("writes over a newer version", search(2, tight, .WritesAnyway, .OneLeader), kind: bad.clone()),
+        verify.breaks("doesn't stop at its deadline", search(2, tight, .KeepsGoing, .OneLeader), kind: bad.clone()),
+    ])
+}

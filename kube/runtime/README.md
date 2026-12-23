@@ -133,6 +133,12 @@ answers on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
 
 Use limits in the CRD (`@kube.Schema`) where they will do. Those work even when your program is down.
 
+## Leader election
+
+Two copies never lead at once: [`leader_proof_tests.blood`](leader_proof_tests.blood) proves it for a model of the
+election that uses the real timing decisions, and lists what it takes for granted. In practice, keep the gap between
+`renew_deadline_ms` and `lease_ms` longer than your work takes to stop once it's cancelled. The defaults leave 5 seconds.
+
 ## Testing
 
 Tests run operators on a simulated clock: provide `kube.Server.Memory`, `std.tasks.Tasks.Deterministic` and

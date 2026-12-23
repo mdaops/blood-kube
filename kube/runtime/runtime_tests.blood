@@ -458,3 +458,69 @@ test "a controller that can't go on stops every worker" {
         assert end is .Err(.Api { code: 403, .. }) && std.sys.Clock.now() < 5_000_000_000
     }
 }
+
+/// The server gets the first write at once, but its reply takes this long.
+priv layer kube.Server.SlowReply(seconds: i64): kube.Server needs { kube.Server, std.tasks.Tasks } {
+    let first: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(true)
+
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        let reply = kube.Server.call(req)?
+        if req.verb != .Get && first.load(.Acquire) {
+            first.store(false, .Release)
+            std.tasks.sleep(std.time.seconds(seconds)) ?? ()
+        }
+        reply
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
+}
+
+/// Leads for as long as it may, and notes from when to when, in milliseconds.
+priv fn reign(e: Election, spans: std.sync.Channel<(str, u64, u64)>) needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
+    let began: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    try { elected(e) {
+        let _ = began.send(std.sys.Clock.now() / 1_000_000)
+        std.tasks.sleep(std.time.seconds(40)) ?? ()
+        let done: Result<(), kube.Error> = .Ok(())
+        done
+    }? } catch { _ => () }
+    if began.try_recv() is .Ok(at) { let _ = spans.send((e.identity.clone(), at, std.sys.Clock.now() / 1_000_000)) }
+    std.sync.Channel.release(move began)
+}
+
+priv fn overlap(spans: Vec<(str, u64, u64)>) -> bool {
+    for i in 0..spans.len() { for j in 0..i { if spans[i].1 < spans[j].2 && spans[j].1 < spans[i].2 { return true } } }
+    false
+}
+
+test "a lease that was granted long ago doesn't make a leader" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        scope {
+            let a = fork { provide { kube.Server.SlowReply(20) } { reign(Election { ns: "d", name: "x", identity: "a" }, spans) } }
+            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); reign(Election { ns: "d", name: "x", identity: "b" }, spans) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 2
+        assert !overlap(all)
+    }
+}
+
+test "a leader stops at its deadline, not a while after" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        // Allowed, if tight: retry < renew deadline < lease.
+        let a = Election { ns: "d", name: "x", identity: "a", renew_deadline_ms: 14_000, retry_ms: 6_000 }
+        let b = Election { ns: "d", name: "x", identity: "b", renew_deadline_ms: 14_000, retry_ms: 500 }
+        scope {
+            let one = fork { provide { kube.Server.Unplugged(7, 100, false) } { reign(a, spans) } }
+            let two = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); reign(b, spans) }
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 2
+        assert !overlap(all)
+    }
+}

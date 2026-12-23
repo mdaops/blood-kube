@@ -39,6 +39,22 @@ pub struct Election {
 /// wrong, so a lease expires by how long *we* have watched it stay the same.
 priv struct Sighting { version: str, at_ns: u64 }
 
+/// Whether a copy whose last successful attempt began at `last` may lead at `now`. Nobody else can take
+/// the lease until it has stood still for longer than this.
+priv fn may_lead(e: Election, last: u64, now: u64) -> bool { now < last + e.renew_deadline_ms * 1_000_000 }
+
+/// How long a leader may sleep before it renews: never past its deadline, or it would lead for too long.
+priv fn nap_ns(e: Election, last: u64, now: u64) -> u64 {
+    let end = last + e.renew_deadline_ms * 1_000_000
+    std.num.min<u64>(e.retry_ms * 1_000_000, end - std.num.min<u64>(end, now))
+}
+
+/// Whether we may take a lease that `holder` has, and that we've watched stand still since `seen_at`.
+/// We go by the holder's own promise, which may be longer than ours.
+priv fn is_free(e: Election, holder: str, promised_ms: u64, seen_at: u64, now: u64) -> bool {
+    holder.is_empty() || holder == e.identity || now >= seen_at + std.num.max<u64>(promised_ms, e.lease_ms) * 1_000_000
+}
+
 /// Waits to become the leader, then runs `lead`. Fails with `LostLease`, and cancels `lead`, if it
 /// can't keep the lease. Gives the lease up when `lead` ends, so the next copy
 /// needn't wait.
@@ -53,10 +69,12 @@ pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
     let who = label("name", e.name)
     Metrics.set("leader_election_master_status", who, 0)
     let seen = Sighting { version: "", at_ns: 0 }
-    let started = std.sys.Clock.now()
-    while try_lead(e, mut seen)? != .Ours {
-        try { std.tasks.sleep(jittered(e.retry_ms))? } catch { std.tasks.Cancelled { .. } => return }
+    let started: u64 = 0
+    loop {
         started = std.sys.Clock.now()
+        // The reply can take so long that someone else has the lease by now.
+        if try_lead(e, mut seen)? == .Ours && may_lead(e, started, std.sys.Clock.now()) { break }
+        try { std.tasks.sleep(jittered(e.retry_ms))? } catch { std.tasks.Cancelled { .. } => return }
     }
     std.Log.info("${e.identity} is the leader of ${e.name}")
     Metrics.set("leader_election_master_status", who, 1)
@@ -93,12 +111,11 @@ priv fn keep(e: Election, first: Sighting, started: u64)
     let seen = Sighting { version: first.version.clone(), at_ns: first.at_ns }
     let last = started
     loop {
-        try { std.tasks.sleep(std.time.millis(e.retry_ms.to_i64()))? } catch { std.tasks.Cancelled { .. } => return }
+        try { std.tasks.sleep(std.time.Duration { ns: nap_ns(e, last, std.sys.Clock.now()).to_i64() })? } catch { std.tasks.Cancelled { .. } => return }
         let began = std.sys.Clock.now()
-        let end = last + e.renew_deadline_ms * 1_000_000
-        if began >= end { fail .LostLease { detail: "couldn't renew ${e.name} in ${e.renew_deadline_ms} ms" } }
+        if !may_lead(e, last, began) { fail .LostLease { detail: "couldn't renew ${e.name} in ${e.renew_deadline_ms} ms" } }
         // A call that hangs must not outlive the lease.
-        let left = std.time.Duration { ns: (end - began).to_i64() }
+        let left = std.time.Duration { ns: (last + e.renew_deadline_ms * 1_000_000 - began).to_i64() }
         let ours: Option<(Claim, Sighting)> = try { .Some(with_timeout(left) { renew(e, seen)? }) } catch {
             std.tasks.Timeout { .. } => .None,
             err => {
@@ -148,11 +165,8 @@ priv fn try_lead(e: Election, mut seen: Sighting) -> Claim needs { kube.Server, 
         seen.at_ns = now
     }
     let holder = lease.spec.holder.clone() ?? ""
-    if holder != e.identity && !holder.is_empty() {
-        // Go by the holder's own promise, which may be longer than ours.
-        let promised = std.num.max<i64>(lease.spec.duration_seconds ?? 0, 0).to_u64() * 1_000
-        if now < seen.at_ns + std.num.max<u64>(promised, e.lease_ms) * 1_000_000 { return .Theirs }
-    }
+    let promised = std.num.max<i64>(lease.spec.duration_seconds ?? 0, 0).to_u64() * 1_000
+    if !is_free(e, holder, promised, seen.at_ns, now) { return .Theirs }
     if holder == e.identity {
         mine.acquire_time = lease.spec.acquire_time.clone()
         mine.transitions = lease.spec.transitions

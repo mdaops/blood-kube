@@ -87,7 +87,8 @@ See [`examples/`](examples/).
 ```sh
 blood pkg fetch                         # once, and after changing dependencies (blood pkg lock)
 blood check
-blood test                              # BLOOD_NO_VERDICT_CACHE=1 forces a full run
+blood test --skip-tag slow              # BLOOD_NO_VERDICT_CACHE=1 forces a full run
+blood test --release --tag slow         # a proof with a lot to go through
 blood test --seeds 40 -k "copies end up"
 ```
 
@@ -100,6 +101,13 @@ so check `kubectl config current-context` first and only use a throwaway cluster
 sh examples/sync/e2e.sh
 sh examples/site/e2e.sh
 ```
+
+### What has been proved
+
+Two copies of an operator never lead at once. [The proof](kube/runtime/leader_proof_tests.blood) goes through every
+state that a model of the election can reach, over five million with three copies, however slow or broken the network is.
+It found two bugs in the first version. It rests on assumptions, listed at the top of the file. The main ones are that
+clocks run at the same speed and that work stops promptly once it's cancelled.
 
 ### What has been tested
 
@@ -121,12 +129,14 @@ Each package's README lists its own limits.
 
 ## Roadmap
 
-What operators need comes first.
+The parts of `client-go` and `controller-runtime` that operators use most are here. What could come next, if someone
+needs it:
 
-1. Leader election proved with Blood's `verify` model checker.
+- Calls that share one HTTP/2 connection.
+- Webhooks that answer several questions at once.
+- Proxies and impersonation in kubeconfig.
 
-Not planned: `exec` and port-forward, which are for tools like `kubectl` more than for operators. Proxies and
-impersonation can come when someone needs them.
+`exec` and port-forward aren't planned: they are for tools like `kubectl` more than for operators.
 
 ## Licence
 
