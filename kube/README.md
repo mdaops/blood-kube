@@ -20,6 +20,10 @@ let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
 | `Patch(ApplyPatchType)` | `apply` |
 | `Watch` | `watch`: one connection, no reconnecting |
 | `apierrors.IsConflict` | `e.is_conflict()` |
+| `GetScale`, `UpdateScale` | `scale`, `set_scale` |
+| `kubectl rollout restart` | `restart` |
+| `EvictV1` | `evict` |
+| `GetLogs` | `logs`, `follow_logs` |
 | dynamic client | `Api.dynamic` |
 | fake clientset | `kube.Server.Memory` |
 

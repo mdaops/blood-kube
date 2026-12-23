@@ -189,6 +189,9 @@ priv fn Store.answer(mut s: Store, req: Request) -> Reply {
     s.requests.push("${verb_name(req.verb)} ${req.path}")
     if s.take_fault() is .Some(reply) { return reply.clone() }
     let .Some(t) = Target.parse(req.path) else { return status(404, "NotFound", "no such path") }
+    if t.sub == "scale" { return s.scale(t, req) }
+    if t.sub == "eviction" { return s.remove(Target { sub: "", ..t.clone() }, Request { verb: .Delete, path: "" }) }
+    if t.sub == "log" { return status(404, "NotFound", "the in-memory server runs no containers, so it has no logs") }
     if req.verb == .Get { return if t.name.is_empty() { s.list(t, req) } else { s.read(t) } }
     if req.verb == .Delete { return s.remove(t, req) }
     let body = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null
@@ -200,6 +203,20 @@ priv fn Store.answer(mut s: Store, req: Request) -> Reply {
         .Apply => s.apply(t, body, query_of(req, "fieldManager"), query_of(req, "force") == "true"),
         _ => status(415, "UnsupportedMediaType", "the in-memory server only knows merge patch and apply"),
     }
+}
+
+/// The `scale` view of an object, whose `spec.replicas` it reads and writes.
+priv fn Store.scale(mut s: Store, t: Target, req: Request) -> Reply {
+    let whole = Target { sub: "", ..t.clone() }
+    if req.verb == .MergePatch {
+        let patch = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null
+        let done = s.merge(whole, patch)
+        if done.code != 200 { return done }
+    } else if req.verb != .Get { return status(405, "MethodNotAllowed", "the in-memory server can only read or patch a scale") }
+    let .Some(x) = s.objects.lookup(whole.key()) else { return missing(t) }
+    let as_scale = std.json.decode<Scale>(x.encode()) ?? Scale { metadata: ObjectMeta.named(t.name) }
+    as_scale.status.selector = ""
+    Reply { code: 200, body: std.json.encode(as_scale) }
 }
 
 priv fn missing(t: Target) -> Reply { status(404, "NotFound", "${t.plural} \"${t.name}\" not found") }

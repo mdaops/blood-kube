@@ -1,0 +1,55 @@
+/// Scale, restart, evict and logs. A real cluster has the last word on logs: see `examples/site-local/pods-e2e.sh`.
+namespace kube
+
+priv fn web() -> kube.apps.v1.Deployment {
+    kube.apps.v1.Deployment {
+        metadata: ObjectMeta.named("web"),
+        spec: kube.apps.v1.DeploymentSpec { replicas: .Some(2), selector: kube.meta.v1.LabelSelector {}, template: kube.core.v1.PodTemplateSpec {} },
+    }
+}
+
+priv fn deployments() -> Api<kube.apps.v1.Deployment> { Api.namespaced("default") }
+
+priv fn pods() -> Api<kube.core.v1.Pod> { Api.namespaced("default") }
+
+test "scaling changes the object itself, and nothing else in it" {
+    provide { kube.Server.Memory } {
+        let _ = deployments().create(web())?
+        assert deployments().scale("web")?.spec.replicas == 2
+        assert deployments().set_scale("web", 5)?.spec.replicas == 5
+        assert deployments().set_scale("web", 0)?.spec.replicas == 0
+        let _ = deployments().patch("web", .Merge("{\"spec\":{\"paused\":true}}"))?
+        let _ = deployments().set_scale("web", 3)?
+        let now = deployments().get("web")?
+        assert now.spec.replicas == .Some(3) && now.spec.paused == .Some(true)
+        assert try { let _ = deployments().scale("none")?; false } catch { e => e.is_not_found() }
+        assert try { let _ = deployments().set_scale("none", 1)?; false } catch { e => e.is_not_found() }
+    }
+}
+
+test "a restart marks the pods' template with the time" {
+    provide { kube.Server.Memory, std.sys.Clock.Fixed } {
+        let _ = deployments().create(web())?
+        let after = deployments().restart("web")?
+        let .Some(m) = after.spec.template.metadata else { assert false; return }
+        assert m.annotations.lookup("kubectl.kubernetes.io/restartedAt") == .Some(std.time.format_rfc3339(std.sys.Clock.wall()))
+    }
+}
+
+test "evicting takes the pod away, and names are checked first" {
+    provide { kube.Server.Memory } {
+        let _ = pods().create(kube.core.v1.Pod { metadata: ObjectMeta.named("p") })?
+        pods().evict("p")?
+        assert pods().get_opt("p")?.is_none()
+        assert try { pods().evict("p")?; false } catch { e => e.is_not_found() }
+        let before = kube.Server.MemoryControl.requests().len()
+        for bad in ["", ".."] { assert try { let _ = pods().logs(bad, LogOptions {})?; false } catch { e => e is .Invalid { .. } } }
+        assert kube.Server.MemoryControl.requests().len() == before
+    }
+}
+
+test "log options become a query" {
+    assert log_query(LogOptions {}).is_empty()
+    let all = log_query(LogOptions { container: "c", tail: .Some(10), since_seconds: .Some(60), previous: true, timestamps: true })
+    assert all == [("container", "c"), ("tailLines", "10"), ("sinceSeconds", "60"), ("previous", "true"), ("timestamps", "true")]
+}
