@@ -19,7 +19,7 @@ pub const COPY_OF: str = "sync.example.com/copy-of"
 /// On a copy: its original, as `namespace/name`.
 pub const FROM: str = "sync.example.com/from"
 
-pub bundle Uses = { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
+pub bundle Uses = { kube.Server, kube.runtime.Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
 
 /// A type we can copy.
 pub trait Shared {

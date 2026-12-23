@@ -1,0 +1,151 @@
+/// Numbers about a running operator, in the format Prometheus reads.
+///
+/// The names are those of Go's `controller-runtime` and `client-go`, so dashboards made for those
+/// work here too. Your own code can add to them through the same service.
+namespace kube.runtime
+
+pub shareable service Metrics {
+    /// Adds to a count that only goes up. `labels` is empty or like `controller="site"`: see `label`.
+    fn add(name: str, labels: str, by: u64);
+    /// Sets a value that can go up and down.
+    fn set(name: str, labels: str, value: u64);
+    /// Records how long something took.
+    fn observe(name: str, labels: str, took: std.time.Duration);
+    /// Everything so far, as Prometheus expects it.
+    fn text() -> str;
+}
+
+/// Keeps the numbers in memory. As in the fake server, taking them out of the channel is the lock.
+pub layer Metrics.Live: Metrics {
+    let state: std.sync.Channel<Registry> = new_registry()
+    defer end_registry(move state)
+
+    fn add(name: str, labels: str, by: u64) {
+        let r = state.recv() ?? empty_registry()
+        count_in(mut r, name, labels, by)
+        let _ = state.send(move r)
+    }
+    fn set(name: str, labels: str, value: u64) {
+        let r = state.recv() ?? empty_registry()
+        set_in(mut r, name, labels, value)
+        let _ = state.send(move r)
+    }
+    fn observe(name: str, labels: str, took: std.time.Duration) {
+        let r = state.recv() ?? empty_registry()
+        time_in(mut r, name, labels, std.num.max<i64>(took.ns, 0).to_u64())
+        let _ = state.send(move r)
+    }
+    fn text() -> str {
+        let r = state.recv() ?? empty_registry()
+        let out = write_up(r)
+        let _ = state.send(move r)
+        out
+    }
+}
+
+/// Keeps nothing.
+pub layer Metrics.Null: Metrics {
+    fn add(_name: str, _labels: str, _by: u64) {}
+    fn set(_name: str, _labels: str, _value: u64) {}
+    fn observe(_name: str, _labels: str, _took: std.time.Duration) {}
+    fn text() -> str { "" }
+}
+
+/// `name="value"`, escaped. Join several with commas.
+pub fn label(name: str, value: str) -> str {
+    let safe = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+    "$name=\"$safe\""
+}
+
+@derive(Copy, Eq)
+priv enum Shape { Count, Gauge, Timing }
+
+priv struct Timing {
+    /// How many took no longer than each of `BUCKETS_MS`, not counting the smaller ones.
+    buckets: Vec<u64>,
+    count: u64,
+    sum_ns: u64,
+}
+
+/// One metric, with a value for each set of labels.
+priv struct Family { name: str, shape: Shape, values: Map<str, u64>, timings: Map<str, Timing> }
+
+priv struct Registry { families: Vec<Family> }
+
+/// The upper ends, from 5 ms to a minute.
+priv const BUCKETS_MS: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 60_000]
+
+priv fn empty_registry() -> Registry { Registry { families: [] } }
+
+priv fn new_registry() -> std.sync.Channel<Registry> {
+    let ch: std.sync.Channel<Registry> = std.sync.Channel.new(1)
+    let _ = ch.send(empty_registry())
+    ch
+}
+
+/// A layer may only `defer` a plain call.
+priv fn end_registry(move ch: std.sync.Channel<Registry>) { std.sync.Channel.release(move ch) }
+
+/// Where `name` is, making room for it if it's new. A name keeps the shape it was first used with.
+priv fn place(mut r: Registry, name: str, shape: Shape) -> u64 {
+    for i in 0..r.families.len() { if r.families[i].name == name { return i } }
+    r.families.push(Family { name: name.clone(), shape, values: Map.new(), timings: Map.new() })
+    r.families.len() - 1
+}
+
+priv fn count_in(mut r: Registry, name: str, labels: str, by: u64) {
+    let i = place(mut r, name, .Count)
+    let now = (r.families[i].values.lookup(labels) ?? 0) + by
+    r.families[i].values.insert(labels.clone(), now)
+}
+
+priv fn set_in(mut r: Registry, name: str, labels: str, value: u64) {
+    let i = place(mut r, name, .Gauge)
+    r.families[i].values.insert(labels.clone(), value)
+}
+
+priv fn time_in(mut r: Registry, name: str, labels: str, ns: u64) {
+    let i = place(mut r, name, .Timing)
+    let t = r.families[i].timings.lookup(labels) ?? Timing { buckets: [], count: 0, sum_ns: 0 }
+    if t.buckets.is_empty() { for _ in BUCKETS_MS { t.buckets.push(0) } }
+    t.count += 1
+    t.sum_ns += ns
+    for b in 0..BUCKETS_MS.len() {
+        if ns <= BUCKETS_MS[b] * 1_000_000 {
+            t.buckets[b] += 1
+            break
+        }
+    }
+    r.families[i].timings.insert(labels.clone(), t)
+}
+
+/// A number of nanoseconds, in seconds, without rounding.
+priv fn seconds(ns: u64) -> str {
+    let part = "${1_000_000_000 + ns % 1_000_000_000}"
+    "${ns / 1_000_000_000}.${part[1..10]}"
+}
+
+/// `{a="b"}`, or nothing without labels.
+priv fn braces(labels: str) -> str { if labels.is_empty() { "" } else { "{$labels}" } }
+
+priv fn write_up(r: Registry) -> str {
+    let out = ""
+    for f in r.families {
+        out.push("# TYPE ${f.name} ${match f.shape { .Count => "counter", .Gauge => "gauge", .Timing => "histogram" }}\n")
+        for labels in f.values.keys() { out.push("${f.name}${braces(labels)} ${f.values.lookup(labels) ?? 0}\n") }
+        for labels in f.timings.keys() {
+            let .Some(t) = f.timings.lookup(labels) else { continue }
+            let start = if labels.is_empty() { "" } else { "$labels," }
+            let below: u64 = 0
+            for b in 0..BUCKETS_MS.len() {
+                // Prometheus wants each bucket to include the smaller ones.
+                below += t.buckets[b]
+                out.push("${f.name}_bucket{${start}le=\"${seconds(BUCKETS_MS[b] * 1_000_000)}\"} $below\n")
+            }
+            out.push("${f.name}_bucket{${start}le=\"+Inf\"} ${t.count}\n")
+            out.push("${f.name}_sum${braces(labels)} ${seconds(t.sum_ns)}\n")
+            out.push("${f.name}_count${braces(labels)} ${t.count}\n")
+        }
+    }
+    out
+}

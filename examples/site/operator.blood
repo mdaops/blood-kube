@@ -16,7 +16,7 @@ pub layer Dns.Pretend: Dns needs { std.Log } {
 
 pub const FINALIZER: str = "example.com/dns"
 
-pub bundle Uses = { kube.Server, Dns, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
+pub bundle Uses = { kube.Server, kube.runtime.Metrics, Dns, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
 
 pub fn run(ns: str) needs { Uses } fails { kube.Error } {
     let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)

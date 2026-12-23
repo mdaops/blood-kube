@@ -46,10 +46,12 @@ priv struct Sighting { version: str, at_ns: u64 }
 /// Cancelling reaches `lead` where it sleeps or waits for the network, so a long calculation
 /// should check for itself.
 pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
-    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     if e.identity.is_empty() || e.renew_deadline_ms >= e.lease_ms || e.retry_ms >= e.renew_deadline_ms {
         fail .Invalid { detail: "an election needs an identity, and retry < renew deadline < lease" }
     }
+    let who = label("name", e.name)
+    Metrics.set("leader_election_master_status", who, 0)
     let seen = Sighting { version: "", at_ns: 0 }
     let started = std.sys.Clock.now()
     while try_lead(e, mut seen)? != .Ours {
@@ -57,6 +59,7 @@ pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
         started = std.sys.Clock.now()
     }
     std.Log.info("${e.identity} is the leader of ${e.name}")
+    Metrics.set("leader_election_master_status", who, 1)
     // Renewing gets a task of its own. If that fails it cancels the scope, which stops `lead`.
     let lost: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move lost)
@@ -76,6 +79,7 @@ pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
             std.tasks.Task.cancel(move keeper)
         }
     }
+    Metrics.set("leader_election_master_status", who, 0)
     if lost.try_recv() is .Ok(err) { fail err.clone() }
     // A cancelled task can't use the network, so then the lease just runs out.
     if !cancelled() { resign(e) }

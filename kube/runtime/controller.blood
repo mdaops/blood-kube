@@ -44,6 +44,8 @@ pub struct Controller<K> {
     pub owns: Vec<kube.ResourceType> = [],
     /// Anything else to watch.
     pub watches: Vec<Watch> = [],
+    /// What its metrics are labelled with. Empty means the kind in lowercase, as in Go.
+    pub name: str = "",
     /// The longest wait between retries of an object that keeps failing.
     pub max_backoff_ms: u64 = 300_000,
 }
@@ -61,7 +63,7 @@ pub struct Controller<K> {
 /// An object can go while no copy of the program is running. Things linked to it by annotation
 /// still bring it up at the next start. For things outside the cluster, use `finalized`.
 pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
-    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     let cache = new_cache(watches_of(c))?
     let news: std.sync.Channel<News<K>> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move news)
@@ -247,7 +249,8 @@ priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut cache: Cache, mut queue: 
 }
 
 priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut cache: Cache, news: std.sync.Channel<News<K>>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
-    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    needs { Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let who = label("controller", if c.name.is_empty() { std.text.ascii_lower_str(c.api.resource.kind) } else { c.name.clone() })
     let store: Map<str, K> = Map.new()
     let queue = Queue.new()
     // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that
@@ -262,10 +265,14 @@ priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut ca
     while !cancelled() {
         while news.try_recv() is .Ok(item) { hear(mut store, mut cache, mut queue, item, c.api.resource)? }
         let now = std.sys.Clock.now()
-        if queue.take(now) is .Some(key) {
+        let taken = queue.take(now)
+        Metrics.set("workqueue_depth", who, queue.depth())
+        if taken is .Some(key) {
             let parts = key.split("/")
             let req: Request<K> = Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: store.lookup(key) }
-            settle(c, mut queue, key, reconcile(req, cache))
+            let result = reconcile(req, cache)
+            Metrics.observe("controller_runtime_reconcile_time_seconds", who, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
+            settle(c, who, mut queue, key, result)
             continue
         }
         // Wake at least once a second to notice cancellation, which doesn't wake a channel.
@@ -276,8 +283,13 @@ priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut ca
 }
 
 /// Decides when to look at `key` again.
-priv fn settle<K>(c: Controller<K>, mut queue: Queue, key: str, result: Result<Action, kube.Error>)
-    needs { std.sys.Clock, std.sys.Random, std.Log } {
+priv fn settle<K>(c: Controller<K>, who: str, mut queue: Queue, key: str, result: Result<Action, kube.Error>)
+    needs { Metrics, std.sys.Clock, std.sys.Random, std.Log } {
+    let outcome = match result {
+        .Ok(action) => if action is .RequeueAfter { .. } { "requeue_after" } else { "success" },
+        .Err(_) => "error",
+    }
+    Metrics.add("controller_runtime_reconcile_total", "$who,${label("result", outcome)}", 1)
     match result {
         .Ok(action) => {
             queue.succeeded(key)
@@ -285,6 +297,7 @@ priv fn settle<K>(c: Controller<K>, mut queue: Queue, key: str, result: Result<A
         },
         .Err(e) => {
             let n = queue.failed(key)
+            Metrics.add("controller_runtime_reconcile_errors_total", who, 1)
             let wait = jittered(backoff_ms(n, c.max_backoff_ms))
             std.Log.warn("${c.api.resource.kind} $key: ${e.describe()} (failure $n, next try in ${wait.ns / 1_000_000} ms)")
             queue.add_at(key, std.sys.Clock.now() + wait.ns.to_u64())

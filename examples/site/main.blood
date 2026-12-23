@@ -50,7 +50,7 @@ priv fn direct(config: kube.Config, ns: str, ca: str, copy: str) needs { Machine
 priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { kube.Error } {
     provide { kube.Server.Live(config.clone()) } {
         if !copy.is_empty() {
-            provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend } { operate(ns, copy)? }
+            provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null } { operate(ns, copy)? }
             return
         }
         let text = std.text.join(everything(ns)?, "\n")
@@ -59,7 +59,7 @@ priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { k
 }
 
 /// Runs the operator until it fails or is told to stop.
-pub fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals } fails { kube.Error } {
+pub fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals, std.sys.Net, std.sys.Poll } fails { kube.Error } {
     let e = kube.runtime.Election { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
-    kube.runtime.serve(e) { try demo.operator.run(ns) }?
+    kube.runtime.serve(e, .None) { try demo.operator.run(ns) }?
 }

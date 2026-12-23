@@ -18,6 +18,9 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 | `Manager`, `SetupSignalHandler` | `serve` | [`serve.blood`](serve.blood) |
 | `EventRecorder` | `record` | [`event.blood`](event.blood) |
 | informer | `follow` | [`follow.blood`](follow.blood) |
+| Prometheus metrics | `Metrics` | [`metrics.blood`](metrics.blood) |
+| `healthz`, metrics server | `serve(e, .Some(8080))` | [`endpoints.blood`](endpoints.blood) |
+| client QPS and burst | `Limited` | [`limit.blood`](limit.blood) |
 | lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
 
 ## How it behaves
@@ -51,6 +54,26 @@ cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads t
   [`examples/sync`](../../examples/sync/) does both.
 - To call a `reconcile` on its own in a test, fill a cache with `Cache.load(controller)`.
 
+## Metrics, health and limits
+
+```rust
+provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
+    kube.runtime.serve(election, .Some(8080)) {
+        // `work` provides `kube.runtime.Limited(20, 30, 5)` around its controllers
+        try work()
+    }?
+}
+```
+
+- `/healthz`, `/readyz` and `/metrics` are on that port, whether or not this copy leads. They have no sign-in, so limit
+  who can reach the port if that matters to you.
+- The metric names are those of `controller-runtime`: `controller_runtime_reconcile_total`,
+  `controller_runtime_reconcile_errors_total`, `controller_runtime_reconcile_time_seconds`, `workqueue_depth`,
+  `leader_election_master_status` and `rest_client_requests_total`. Add your own through `Metrics`. Provide
+  `Metrics.Null` to keep none.
+- `Limited(per_second, burst, retries)` spaces calls out, waits when the server is busy, and retries reads whose
+  connection failed. Keep the election outside it.
+
 ## Testing
 
 Tests run operators on a simulated clock: provide `kube.Server.Memory`, `std.tasks.Tasks.Deterministic` and
@@ -60,5 +83,4 @@ with state must keep it in a `Channel`, because the simulator has no mutexes.
 ## Limits
 
 - One worker per controller.
-- No metrics or health endpoints.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.

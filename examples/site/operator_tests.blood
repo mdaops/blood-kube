@@ -88,7 +88,7 @@ priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
 }
 
 test "the operator builds what is missing and repairs what is broken" {
-    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         let _ = sites().create(site("old", "old.example"))?
         race {
             { run("default")? },
@@ -111,7 +111,7 @@ test "the operator builds what is missing and repairs what is broken" {
 }
 
 test "the operator follows changes, then rests, then cleans up" {
-    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         let _ = sites().create(site("old", "old.example"))?
         race {
             { run("default")? },
@@ -135,7 +135,7 @@ test "the operator follows changes, then rests, then cleans up" {
 }
 
 test "it recovers from anything the server throws at it" (seed: u64, mut t: std.Tape) {
-    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         let _ = sites().create(site("s0", "h0"))?
         // Draw the whole story first, because the tape can't be used from another task.
         let story: Vec<(u64, u64)> = []

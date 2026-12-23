@@ -7,7 +7,7 @@ ENV PATH="/root/.blood/bin:$PATH"
 WORKDIR /src
 COPY . .
 # `generic` runs on any node, not only ones with this machine's CPU features.
-RUN BLOOD_CPU=generic blood build demo.main -o /kube-demo
+RUN blood pkg fetch && BLOOD_CPU=generic blood build demo.main -o /kube-demo
 
 # The same Debian, so glibc matches. The program needs nothing else, not even CA certificates.
 FROM debian:trixie-slim

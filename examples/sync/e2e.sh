@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs two copies of the operator on this machine against whatever cluster `kubectl` points at, with
 # only the permissions in deploy/operator.yaml, and checks that they do their job. Use a test
-# cluster, such as one from `kind create cluster`. It needs OpenSSL 3's development files to build.
+# cluster, such as one from `kind create cluster`. It needs `curl`, and OpenSSL 3's development files to build.
 # It makes namespaces that start with `sync-e2e-` and some cluster-wide permissions, and deletes them.
 #
 #     sh examples/sync/e2e.sh
@@ -48,11 +48,16 @@ kubectl config view --raw --minify --flatten >"$dir/config"
 token=$(kubectl -n sync-operator create token sync-operator --duration=1h)
 KUBECONFIG=$dir/config kubectl config set-credentials sync --token="$token" >/dev/null
 KUBECONFIG=$dir/config kubectl config set-context --current --user=sync --namespace=sync-operator >/dev/null
-start() { KUBECONFIG=$dir/config HOSTNAME=$1 "$dir/sync-operator" --sources sync-e2e-home 2>"$dir/$1.log" & }
+start() { KUBECONFIG=$dir/config HOSTNAME=$1 "$dir/sync-operator" --sources sync-e2e-home --port "$2" 2>"$dir/$1.log" & }
+page() { curl -fsS "http://127.0.0.1:$1/$2"; }
+metric() { page "$1" metrics | grep -F "$2" | sed 's/.* //'; }
 
-start one; one=$!
+start one 18081; one=$!
 eventually "the first copy leads" one sh -c 'kubectl -n sync-operator get lease sync-operator -o "jsonpath={.spec.holderIdentity}" | cut -d- -f1'
-start two; two=$!
+start two 18082; two=$!
+eventually "both copies are healthy" okok sh -c 'curl -fsS http://127.0.0.1:18081/readyz http://127.0.0.1:18082/healthz'
+eventually "one says it leads" 1 metric 18081 'leader_election_master_status{'
+eventually "and the other that it doesn't" 0 metric 18082 'leader_election_master_status{'
 
 kubectl apply -f - >/dev/null <<Y
 apiVersion: v1
@@ -101,6 +106,7 @@ eventually "and is left alone" theirs get other configmap/settings '{.data.colou
 kubectl delete namespace sync-e2e-b --timeout=60s >/dev/null
 eventually "a namespace can be deleted" "a c other" where secrets pull
 
+[ "$(metric 18081 'controller_runtime_reconcile_total{controller="configmap",result="success"}')" -gt 0 ] && echo "ok    it counts its work"
 kill $one; wait $one; one=
 began=$(date +%s)
 eventually "the second copy takes over" two sh -c 'kubectl -n sync-operator get lease sync-operator -o "jsonpath={.spec.holderIdentity}" | cut -d- -f1'
@@ -110,7 +116,7 @@ kill $two; wait $two; two=
 # Deleted and unshared while nothing is running.
 kubectl -n sync-e2e-home delete secret pull >/dev/null
 kubectl -n sync-e2e-home label configmap settings sync.example.com/share- >/dev/null
-start three; one=$!
+start three 18081; one=$!
 eventually "what went while it was down is cleaned up" "" where secrets pull
 eventually "and so is what stopped being shared" "" where configmaps settings
 eventually "but not the original" green get home configmap/settings '{.data.colour}'

@@ -70,6 +70,7 @@ blood build demo.main -o ./kube-demo && ./kube-demo http://127.0.0.1:8001 defaul
 
 - `kube.Server.Live` relies on Blood's own TLS: unaudited pre-alpha code that speaks TLS 1.3 and nothing older.
 - `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
-- One connection per call, with no pooling, and no automatic retries.
+- One connection per call, with no pooling. For retries and a rate limit, wrap the server in
+  [`kube.runtime.Limited`](runtime/limit.blood).
 - The fake doesn't check schemas, set defaults, run controllers or delete owned objects. It knows merge patch and
   apply, not strategic or JSON patch, and only `apply` takes ownership of fields.

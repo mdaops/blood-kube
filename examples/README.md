@@ -16,8 +16,7 @@ sh examples/site/e2e.sh
 
 ## Running `site` in a pod
 
-[`site/deploy/`](site/deploy/) has a Dockerfile, a Job and a minimal Role. The Dockerfiles haven't been built yet, so
-treat them as a starting point.
+[`site/deploy/`](site/deploy/) has a Dockerfile, a Job and a minimal Role.
 
 ```sh
 docker build -f examples/site/deploy/Dockerfile -t kube-demo .
