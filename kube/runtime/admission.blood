@@ -12,6 +12,13 @@ namespace kube.runtime
 /// anything else: the object may still be refused by someone after you.
 pub shareable service Admission {
     fn decide(ask: Ask) -> Decision;
+    /// Turns an object into another version of its type, such as `example.com/v2`. Only for a CRD with
+    /// several versions and a `kube.Converter`, whose questions come to `/convert`. See `kube.converted`.
+    ///
+    /// Kubernetes needs this to read and list objects too, so if it fails, those fail.
+    fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } {
+        fail kube.Error.Invalid { detail: "nothing here converts ${object.api_version()} to $to" }
+    }
 }
 
 /// Allows everything.
@@ -119,12 +126,34 @@ priv fn review(hook: str, body: str) -> Option<str> needs { Admission } {
     })
 }
 
+@derive(std.Json)
+priv struct ConversionReview { request: ConversionRequest }
+
+@derive(std.Json)
+priv struct ConversionRequest { uid: str, @std.Json(rename: "desiredAPIVersion") to: str, objects: Vec<kube.Dynamic> = [] }
+
+/// Answers one ConversionReview. `.None` if the body isn't one.
+priv fn convert_all(body: str) -> Option<str> needs { Admission } {
+    let r: ConversionReview = try { std.json.decode<ConversionReview>(body)? } catch { _ => return .None }
+    let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":${std.json.encode(r.request.uid)}"
+    let out: Vec<str> = []
+    for x in r.request.objects {
+        if x.api_version() == r.request.to { out.push(x.json.clone()); continue }
+        try { out.push(Admission.convert(x, r.request.to)?.json.clone()) } catch {
+            // One failure fails them all, as Kubernetes wants it.
+            e => return .Some("$start,\"result\":{\"status\":\"Failure\",\"message\":${std.json.encode(e.describe())}}}}"),
+        }
+    }
+    .Some("$start,\"result\":{\"status\":\"Success\"},\"convertedObjects\":[${std.text.join(out, ",")}]}}")
+}
+
 priv layer HookPages: http.App needs { Admission } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/{hook}", 0)? }
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(r) { return r }
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-        match review(req.param(0) ?? "", body) {
+        let hook = req.param(0) ?? ""
+        match if hook == "convert" { convert_all(body) } else { review(hook, body) } {
             .Some(text) => http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text) },
             .None => http.Response.status(400),
         }

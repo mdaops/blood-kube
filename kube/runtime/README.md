@@ -128,7 +128,8 @@ answers on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
 - A renewed certificate is picked up within about ten seconds of the files changing. The server restarts to use it, so a
   question that arrives at that moment can fail. RSA, P-256, P-384 and Ed25519 keys work.
 - Each copy answers one question at a time.
-- [`examples/site`](../../examples/site/) has two webhooks, the configuration for them, and a script that tries them.
+- The same layer can `convert` between the versions of a type: see [`kube`](../README.md#several-versions).
+- [`examples/site`](../../examples/site/) has two webhooks and a conversion, the configuration for them, and a script that tries them.
 
 Use limits in the CRD (`@kube.Schema`) where they will do. Those work even when your program is down.
 

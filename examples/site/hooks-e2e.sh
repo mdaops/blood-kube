@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks the operator's admission webhooks, with the operator running in the cluster. Build its image and
+# Checks the operator's admission and conversion webhooks, with the operator running in the cluster. Build its image and
 # load it first, into a test cluster such as one from `kind create cluster`:
 #
 #     docker build -f examples/site/deploy/Dockerfile -t kube-demo . && kind load docker-image kube-demo
@@ -14,8 +14,9 @@ cleanup() {
     code=$?
     [ "$code" = 0 ] || { echo "Operator logs:"; kubectl logs -l app=site-operator --prefix --tail=20 2>/dev/null || :; }
     kubectl delete mutatingwebhookconfiguration,validatingwebhookconfiguration site-operator --ignore-not-found >/dev/null 2>&1 || :
+    kubectl apply -f examples/site/site-crd.json >/dev/null 2>&1 || :
     kubectl delete deployment,service site-operator --ignore-not-found >/dev/null 2>&1 || :
-    for s in one two three; do
+    for s in one two three old; do
         kubectl patch site $s --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || :
         kubectl delete site $s --ignore-not-found --wait=false >/dev/null 2>&1 || :
     done
@@ -36,9 +37,16 @@ certificate() {
 }
 site() { printf 'apiVersion: example.com/v1\nkind: Site\nmetadata: {name: %s, namespace: default}\nspec: {host: %s, replicas: 0}\n' "$1" "$2"; }
 
+# The API server also needs to know who signed the certificate when it asks for a conversion.
+trust() {
+    ca=$(base64 <"$dir/ca.crt" | tr -d '\n')
+    kubectl patch crd sites.example.com --type=json -p "[{\"op\":\"add\",\"path\":\"/spec/conversion/webhook/clientConfig/caBundle\",\"value\":\"$ca\"}]" >/dev/null
+}
+
 certificate first ec "-pkeyopt ec_paramgen_curve:P-256"
-kubectl apply -f examples/site/site-crd.json -f examples/site/deploy/rbac.yaml >/dev/null
+kubectl apply -f examples/site/deploy/site-crd-versions.json -f examples/site/deploy/rbac.yaml >/dev/null
 kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
+trust
 sed "s/CA_BUNDLE/$(base64 <"$dir/ca.crt" | tr -d '\n')/" examples/site/deploy/hooks.yaml | kubectl apply -f - >/dev/null
 kubectl rollout status deployment/site-operator --timeout=90s >/dev/null
 echo "ok    both copies answer"
@@ -54,6 +62,11 @@ case $out in *"the site one already answers to shop.example"*) ;; *) fail "it do
 echo "ok    a host that's taken is refused, and kubectl says why"
 site two other.example | kubectl apply -f - >/dev/null
 echo "ok    another host is fine"
+[ "$(kubectl get sites.v1alpha1.example.com two -o 'jsonpath={.apiVersion} {.spec.domain}')" = "example.com/v1alpha1 other.example" ] || fail "it can't be read as the old version"
+printf 'apiVersion: example.com/v1alpha1\nkind: Site\nmetadata: {name: old, namespace: default}\nspec: {domain: OLD.example, replicas: 0}\n' | kubectl apply -f - >/dev/null
+[ "$(kubectl get sites.v1.example.com old -o 'jsonpath={.spec.host}')" = old.example ] || fail "the old version isn't converted, or misses the other webhooks"
+[ "$(kubectl get sites.v1alpha1.example.com -o name | wc -l)" = 3 ] || fail "it can't list them as the old version"
+echo "ok    the old version can still be read, written and listed"
 i=0
 while [ $i -lt 40 ]; do i=$((i + 1)); kubectl patch site two --type=merge -p "{\"spec\":{\"replicas\":$((i % 2))}}" >/dev/null || fail "a change was refused"; done
 echo "ok    40 changes in a row, over both copies"
@@ -63,6 +76,7 @@ certificate second rsa:2048 ""
 for c in mutating validating; do
     kubectl patch ${c}webhookconfiguration site-operator --type=json -p "[{\"op\":\"replace\",\"path\":\"/webhooks/0/clientConfig/caBundle\",\"value\":\"$(base64 <"$dir/ca.crt" | tr -d '\n')\"}]" >/dev/null
 done
+trust
 i=0
 until [ "$(kubectl logs -l app=site-operator --tail=-1 | grep -c "certificate has changed")" -ge 2 ]; do
     i=$((i + 1)); [ $i -lt 100 ] || fail "it never took the new certificate"; sleep 2
@@ -71,5 +85,6 @@ sleep 1
 i=0
 while [ $i -lt 10 ]; do i=$((i + 1)); site three Third.Example | kubectl apply -f - >/dev/null || fail "refused with the new certificate"; kubectl patch site three --type=merge -p '{"spec":{"host":"X.example"}}' >/dev/null; done
 [ "$(kubectl get pods -l app=site-operator -o 'jsonpath={.items[*].status.containerStatuses[0].restartCount}')" = "0 0" ] || fail "a pod restarted"
+kubectl get sites.v1alpha1.example.com one >/dev/null || fail "conversions fail with the new certificate"
 echo "ok    a new certificate is used without a restart"
 echo "All good."

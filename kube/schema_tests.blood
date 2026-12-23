@@ -65,3 +65,47 @@ test "a name that only one of the two knows is caught" {
     schema_fits(Shop { metadata: ObjectMeta.named("a"), spec, status: .Some(ShopStatus { ready: true }) })?
     assert try { schema_fits(Wrong { pod_ip: "1" })?; false } catch { e => e.describe().contains(".podIP") }
 }
+
+/// `Shop` as it used to be: `domain` instead of `host`, and no `tier`.
+@derive(std.Json, Eq, kube.Schema)
+priv struct OldShop { metadata: ObjectMeta, spec: OldShopSpec }
+
+@derive(std.Json, Eq, kube.Schema)
+priv struct OldShopSpec { domain: str }
+
+impl Object for OldShop { fn metadata(x: OldShop) -> ObjectMeta { x.metadata.clone() } }
+
+impl Object for Shop { fn metadata(x: Shop) -> ObjectMeta { x.metadata.clone() } }
+
+impl Resource for OldShop {
+    fn resource_type() -> ResourceType { ResourceType { group: "example.com", version: "v1beta1", kind: "Shop", plural: "shops", scope: .Namespaced } }
+}
+
+test "a CRD can have several versions, of which one is stored" {
+    let to = Converter { ns: "d", service: "hooks", authority: "pem" }
+    let v = std.json.decode<std.json.Value>(crd_with([crd_version<Shop>(true), crd_version<OldShop>(false)], [], .Some(to))?)?
+    let .Some(.List { items }) = at(v, "spec", "versions") else { assert false; return }
+    assert part(items.get(0), "name") == "\"v1\"" && part(items.get(0), "storage") == "true" && part(items.get(0), "subresources") == "{\"status\":{}}"
+    assert part(items.get(1), "name") == "\"v1beta1\"" && part(items.get(1), "storage") == "false" && part(items.get(1), "subresources") == "null"
+    assert part(items.get(1), "schema/openAPIV3Schema/properties/spec/required") == "[\"domain\"]"
+    assert part(v, "spec/conversion/webhook/clientConfig") == "{\"service\":{\"namespace\":\"d\",\"name\":\"hooks\",\"path\":\"/convert\"},\"caBundle\":\"cGVt\"}"
+    // None stored, two stored, the same one twice, and another type altogether.
+    let wrong: Vec<Vec<CrdVersion>> = [
+        [crd_version<Shop>(false)], [crd_version<Shop>(true), crd_version<OldShop>(true)], [crd_version<Shop>(true), crd_version<Shop>(false)],
+        [crd_version<Shop>(true), CrdVersion { resource: ResourceType { plural: "sheds", ..Resource.resource_type<OldShop>() }, schema: "{}" }],
+    ]
+    for vs in wrong { assert try { let _ = crd_with(vs, [], .None)?; false } catch { e => e is .Invalid { .. } } }
+}
+
+test "converting leaves the metadata alone, but for new labels and annotations" {
+    let old = Dynamic { json: "{\"apiVersion\":\"example.com/v1beta1\",\"kind\":\"Shop\",\"metadata\":{\"name\":\"a\",\"uid\":\"u\",\"odd\":1,\"annotations\":{\"x\":\"1\"}},\"spec\":{\"domain\":\"a.b\"}}" }
+    let new = converted<OldShop, Shop>(old) { o =>
+        // Metadata that isn't filled in at all, and one annotation.
+        let m = ObjectMeta.named("ignored")
+        m.annotations.insert("note", "made")
+        Shop { metadata: m, spec: ShopSpec { host: o.spec.domain.clone(), labels: Map.new(), extra_ports: [] } }
+    }?
+    assert new.api_version() == "example.com/v1"
+    let v = new.value()?
+    assert part(v, "metadata") == "{\"name\":\"a\",\"uid\":\"u\",\"odd\":1,\"annotations\":{\"x\":\"1\",\"note\":\"made\"}}" && part(v, "spec/host") == "\"a.b\""
+}
