@@ -1,0 +1,142 @@
+/// One cache for several controllers, on the in-memory server and a simulated clock.
+namespace kube.runtime
+
+priv fn secrets_kept() -> Keep { Keep { resource: secret_type(), ns: .Some("d") } }
+
+priv fn about(selector: str) -> Controller<kube.core.v1.ConfigMap> {
+    let w = Watch { resource: secret_type(), selector: Selector { labels: selector.clone() }, to: .Annotation("from"), keep: true }
+    Controller { api: kube.Api.namespaced("d"), watches: [w] }
+}
+
+/// Runs one worker that notes, for each look, `WHO NAME=TYPE/N`: the type of the first Secret linked to
+/// it, and how many Secrets there are.
+priv fn noting(who: str, c: Controller<kube.core.v1.ConfigMap>, shared: SharedCache, notes: std.sync.Channel<str>)
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let all: Workers<kube.core.v1.ConfigMap> = Workers.open_sharing(c, shared)?
+    defer Workers.close(move all)
+    all.work(0) { req, cache =>
+        let got: Result<Vec<kube.core.v1.Secret>, kube.Error> = try cache.linked<kube.core.v1.Secret>(req.ns, req.name)
+        let text = match got {
+            .Ok(found) => if found.is_empty() { "-" } else { found[0].type_.clone() ?? "" },
+            .Err(e) => e.describe(),
+        }
+        let n = (cache.list<kube.core.v1.Secret>() ?? []).len()
+        let _ = notes.send("$who ${req.name}=$text/$n")
+        let done: Result<Action, kube.Error> = .Ok(.Done)
+        done
+    }?
+}
+
+/// What was noted, without repeats in a row, for one of them.
+priv fn story(all: Vec<str>, who: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all { if x.starts_with("$who ") && (out.is_empty() || out[out.len() - 1] != x) { out.push(x.clone()) } }
+    out
+}
+
+priv fn drain(ch: std.sync.Channel<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    while ch.try_recv() is .Ok(x) { out.push(x) }
+    out
+}
+
+priv fn lists() -> u64 needs { kube.Server.MemoryControl } {
+    kube.Server.MemoryControl.requests().filter({ r => r == "Get /api/v1/namespaces/d/secrets" }).len()
+}
+
+priv fn wait_s(s: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.seconds(s)) ?? () }
+
+test "two controllers hear every change, from one watch" {
+    let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move notes)
+    let shared = SharedCache.open([secrets_kept()])?
+    defer SharedCache.close(move shared)
+    let listed: u64 = 0
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
+        let _ = maps.create(config("x"))?
+        let _ = secrets.create(secret("s", "d/x", "1"))?
+        race {
+            // Nothing can be listed for five seconds, and nobody may look before then.
+            { watch_late(shared)? },
+            { noting("a", about(""), shared, notes)? },
+            { noting("b", about(""), shared, notes)? },
+            {
+                wait_s(30)
+                let _ = secrets.patch("s", .Merge("{\"type\":\"2\"}"))?
+                wait_s(5)
+                secrets.delete("s", std.Default.default())?
+                wait_s(5)
+            },
+        }
+        listed = lists()
+    }
+    let all = drain(notes)
+    assert story(all, "a") == ["a x=1/1", "a x=2/1", "a x=-/0"] && story(all, "b") == ["b x=1/1", "b x=2/1", "b x=-/0"]
+    assert listed == 1
+}
+
+test "one that comes later catches up, and one that stops bothers nobody" {
+    let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move notes)
+    let shared = SharedCache.open([secrets_kept()])?
+    defer SharedCache.close(move shared)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
+        let _ = maps.create(config("x"))?
+        let _ = secrets.create(secret("s", "d/x", "1"))?
+        race {
+            { shared.watch()? },
+            // Stops after ten seconds.
+            { race { { noting("a", about(""), shared, notes)? }, { wait_s(10) } }; wait_s(1_000) },
+            { wait_s(20); noting("b", about(""), shared, notes)? },
+            {
+                wait_s(30)
+                let _ = secrets.patch("s", .Merge("{\"type\":\"2\"}"))?
+                wait_s(5)
+            },
+        }
+    }
+    let all = drain(notes)
+    assert story(all, "a") == ["a x=1/1"] && story(all, "b") == ["b x=1/1", "b x=2/1"]
+}
+
+test "a watch that isn't quite the same is a watch of its own" {
+    let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move notes)
+    let shared = SharedCache.open([secrets_kept()])?
+    defer SharedCache.close(move shared)
+    let listed: u64 = 0
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
+        let _ = maps.create(config("x"))?
+        let _ = secrets.create(secret("s", "d/x", "1"))?
+        race {
+            { shared.watch()? },
+            // The Secret doesn't have this label.
+            { noting("a", about("app=web"), shared, notes)? },
+            { noting("b", about(""), shared, notes)? },
+            { wait_s(10) },
+        }
+        listed = lists()
+    }
+    let all = drain(notes)
+    assert story(all, "a") == ["a x=-/0"] && story(all, "b") == ["b x=1/1"]
+    assert listed == 2
+}
+
+test "a type that can't be listed stops the watch, and keeping one twice is refused" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let refused = false
+        try { SharedCache.close(SharedCache.open([secrets_kept(), secrets_kept()])?) } catch { _ => refused = true }
+        assert refused
+        let shared = SharedCache.open([secrets_kept()])?
+        defer SharedCache.close(move shared)
+        kube.Server.MemoryControl.fail_next(403, "Forbidden")
+        let end: Result<(), kube.Error> = try shared.watch()
+        assert end is .Err(.Api { code: 403, .. })
+    }
+}

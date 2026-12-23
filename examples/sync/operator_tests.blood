@@ -291,6 +291,12 @@ priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
     true
 }
 
+priv fn only_maps() needs { Uses } fails { kube.Error } {
+    let shared = namespaces_kept()?
+    defer kube.runtime.SharedCache.close(move shared)
+    let _ = std.tasks.all_n<(), kube.Error>(2, 2) { i => if i == 0 { try shared.watch() } else { try share<kube.core.v1.ConfigMap>(rules(), shared) } }?
+}
+
 test "copies end up right whatever happens, even while it's down" (seed: u64, mut t: std.Tape) {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "b", "c"] { add_ns(ns)? }
@@ -303,7 +309,7 @@ test "copies end up right whatever happens, even while it's down" (seed: u64, mu
             for i in round * 6..round * 6 + 2 { if story[i].0 != 2 { let _ = try_meddle(story[i], "v$i") } }
             race {
                 // One type is enough here, and the test VM has little memory.
-                { share<kube.core.v1.ConfigMap>(rules())? },
+                { only_maps()? },
                 {
                     // Lists come first, and a real one never meets a conflict.
                     pause(5)

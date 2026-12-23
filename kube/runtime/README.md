@@ -23,6 +23,7 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 | `healthz`, metrics server | `serve(e, .Some(8080))` | [`endpoints.blood`](endpoints.blood) |
 | client QPS and burst | `Limited` | [`limit.blood`](limit.blood) |
 | lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
+| shared informer factory | `SharedCache` | [`shared.blood`](shared.blood) |
 
 ## How it behaves
 
@@ -69,6 +70,19 @@ cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads t
 - To call a `reconcile` on its own in a test, fill a cache with `Cache.load(controller)`, and end it with
   `Cache.close`.
 
+### Sharing it between controllers
+
+Two controllers that keep the same type can watch and store it once:
+
+```rust
+let shared = kube.runtime.SharedCache.open([kube.runtime.Keep { resource: namespace_type }])?
+defer kube.runtime.SharedCache.close(move shared)
+```
+
+Run `shared.watch()` in a task next to the controllers, and open each one with `Workers.open_sharing(c, shared)`. Without
+that task they wait for ever. A controller uses the shared copy when its own watch has the same type, selector and
+namespace, and `reconcile` reads it in the same way. [`examples/sync`](../../examples/sync/operator.blood) does this.
+
 ## Metrics, health and limits
 
 ```rust
@@ -98,4 +112,4 @@ with state must keep it in a `Channel`, because the simulator has no mutexes.
 
 ## Limits
 
-- Each controller has a cache of its own, so two that keep the same type both watch and store it.
+- A controller always watches its own main type itself, even if a shared cache keeps the same.

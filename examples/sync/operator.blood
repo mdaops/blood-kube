@@ -59,13 +59,24 @@ impl Shared for kube.core.v1.ConfigMap {
 
 /// Shares both types until cancelled, or until one can't go on.
 pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
-    let _ = std.tasks.all_n<(), kube.Error>(2, 2) { i =>
-        if i == 0 { try share<kube.core.v1.Secret>(rules) } else { try share<kube.core.v1.ConfigMap>(rules) }
+    let shared = namespaces_kept()?
+    defer kube.runtime.SharedCache.close(move shared)
+    let _ = std.tasks.all_n<(), kube.Error>(3, 3) { i =>
+        match i {
+            0 => try shared.watch(),
+            1 => try share<kube.core.v1.Secret>(rules, shared),
+            _ => try share<kube.core.v1.ConfigMap>(rules, shared),
+        }
     }?
 }
 
-priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules) needs { Uses } fails { kube.Error } {
-    let all: kube.runtime.Workers<K> = kube.runtime.Workers.open(controller<K>())?
+/// Both types need to know every namespace, so they share what they know.
+priv fn namespaces_kept() -> kube.runtime.SharedCache fails { kube.Error } {
+    kube.runtime.SharedCache.open([kube.runtime.Keep { resource: kube.Resource.resource_type<kube.core.v1.Namespace>() }])?
+}
+
+priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules, shared: kube.runtime.SharedCache) needs { Uses } fails { kube.Error } {
+    let all: kube.runtime.Workers<K> = kube.runtime.Workers.open_sharing(controller<K>(), shared)?
     defer kube.runtime.Workers.close(move all)
     // One original with many slow namespaces shouldn't hold up the others.
     let _ = std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile<K>(rules, req, cache) } }?
