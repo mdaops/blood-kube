@@ -127,7 +127,8 @@ test "a renewed certificate is used without a restart" {
 priv layer Turner: Admission {
     fn decide(_ask: Ask) -> Decision { .Allow }
     fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } {
-        if to != "e/v2" || object.metadata().name == "bad" { fail .Invalid { detail: "can't" } }
+        // One that's right already mustn't get here.
+        if to != "e/v2" || object.api_version() != "e/v1" || object.metadata().name == "bad" { fail .Invalid { detail: "can't" } }
         kube.Dynamic { json: object.json.replace("e/v1", "e/v2") }
     }
 }
