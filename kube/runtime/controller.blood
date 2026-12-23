@@ -64,14 +64,62 @@ pub struct Controller<K> {
 /// still bring it up at the next start. For things outside the cluster, use `finalized`.
 pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let all: Workers<K> = Workers.open(c)?
+    defer Workers.close(move all)
+    all.work(0, reconcile)?
+}
+
+/// Shares one controller among several tasks, for a `reconcile` that spends its time waiting:
+///
+///     let all = kube.runtime.Workers.open(c)?
+///     defer kube.runtime.Workers.close(move all)
+///     std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+///
+/// Two workers never have the same object at once. If it changes while one has it, it comes up again.
+pub struct Workers<K> {
+    c: Controller<K>,
+    cache: Cache,
+    /// What the watchers have to say, in order.
+    news: std.sync.Channel<News<K>>,
+    /// Holds one item when there's something for an idle worker to look at.
+    bell: std.sync.Channel<bool>,
+    /// Taking it out is the lock.
+    desk: std.sync.Channel<Desk<K>>,
+}
+
+priv struct Desk<K> { store: Map<str, K>, queue: Queue, listed: bool }
+
+priv fn empty_desk<K>() -> Desk<K> { Desk { store: Map.new(), queue: Queue.new(), listed: false } }
+
+pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } {
     let cache = new_cache(watches_of(c))?
-    let news: std.sync.Channel<News<K>> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move news)
+    let desk: std.sync.Channel<Desk<K>> = std.sync.Channel.new(1)
+    let _ = desk.send(empty_desk())
+    Workers { c: c.clone(), cache: move cache, news: std.sync.Channel.unbounded(), bell: std.sync.Channel.new(1), desk: move desk }
+}
+
+/// Once every worker has stopped.
+pub fn Workers.close<K: std.Portable>(move all: Workers<K>) {
+    let Workers { c: _, cache, news, bell, desk } = move all
+    Cache.close(move cache)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move bell)
+    std.sync.Channel.release(move desk)
+}
+
+/// Works until cancelled, or until the controller can't go on. Exactly one worker must be number 0:
+/// it does the watching too.
+pub fn Workers.work<K: kube.Object + std.Json + std.Clone + std.Portable>(all: Workers<K>, number: u64, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    if number != 0 {
+        work_on(all, reconcile)?
+        return
+    }
     // The watchers get tasks of their own. The work happens here, on the caller's.
     let end: Result<(), kube.Error> = scope {
-        let primary = fork { follow_primary(c, news) }
-        let owned = fork { follow_owned(c, news) }
-        let end: Result<(), kube.Error> = try work(c, mut cache, news, reconcile)
+        let primary = fork { follow_primary(all) }
+        let owned = fork { follow_owned(all) }
+        let end: Result<(), kube.Error> = try work_on(all, reconcile)
         std.tasks.Task.cancel(move primary)
         std.tasks.Task.cancel(move owned)
         end
@@ -79,8 +127,13 @@ pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K
     if end is .Err(e) { fail e.clone() }
 }
 
-/// What the watching tasks tell the working one. Only the worker keeps objects, so nothing is
-/// shared and nothing needs a lock.
+/// Passes on news from a watcher, and wakes a worker if they're all idle.
+priv fn tell<K: std.Portable>(all: Workers<K>, move item: News<K>) {
+    let _ = all.news.send(move item)
+    let _ = all.bell.try_send(true)
+}
+
+/// What the watching tasks tell the workers.
 priv enum News<K> {
     /// Every object there is, by key.
     All { objects: Map<str, K> },
@@ -98,10 +151,10 @@ priv enum News<K> {
 
 priv fn key_of(ns: str, name: str) -> str { "$ns/$name" }
 
-priv fn follow_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
+priv fn follow_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(all: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let end: Result<(), kube.Error> = try follow<K>(c.api, c.selector) { seen => let _ = news.send(news_of(seen)) }
-    if end is .Err(e) { let _ = news.send(.Failed(e.clone())) }
+    let end: Result<(), kube.Error> = try follow<K>(all.c.api, all.c.selector) { seen => tell(all, news_of(seen)) }
+    if end is .Err(e) { tell(all, .Failed(e.clone())) }
 }
 
 priv fn news_of<K: kube.Object + std.Clone>(seen: Seen<K>) -> News<K> {
@@ -156,20 +209,21 @@ priv fn reach<K>(primary: kube.Api<K>, w: Watch) -> Option<str> {
     if w.resource.scope == .Cluster { .None } else { primary.ns.clone() }
 }
 
-priv fn follow_owned<K: std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
+priv fn follow_owned<K: std.Portable>(all: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let all = watches_of(c)
-    let n = all.len()
+    let watches = watches_of(all.c)
+    let n = watches.len()
     if n == 0 {
         // Nothing to watch, so just wait to be cancelled.
         loop { try { std.tasks.sleep(std.time.seconds(3_600))? } catch { std.tasks.Cancelled { .. } => return } }
     }
-    let ended = std.tasks.all_n<(), kube.Error>(n, n) { i => try follow_linked(c.api, all[i], news) }
-    if ended is .Err(e) { let _ = news.send(.Failed(e.clone())) }
+    let ended = std.tasks.all_n<(), kube.Error>(n, n) { i => try follow_linked(all, watches[i]) }
+    if ended is .Err(e) { tell(all, .Failed(e.clone())) }
 }
 
-priv fn follow_linked<K: std.Portable>(primary: kube.Api<K>, w: Watch, news: std.sync.Channel<News<K>>)
+priv fn follow_linked<K: std.Portable>(all: Workers<K>, w: Watch)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
+    let primary = all.c.api
     let ns = reach(primary, w)
     let everyone = w.to is .Everyone
     // Which `K` each object leads to, to notice one deleted while we weren't watching.
@@ -177,11 +231,11 @@ priv fn follow_linked<K: std.Portable>(primary: kube.Api<K>, w: Watch, news: std
     follow<kube.Dynamic>(kube.Api.dynamic(w.resource, ns), w.selector) { seen =>
         if w.keep {
             // The worker finds the links itself, so it never queues a `K` before it has the news.
-            let _ = news.send(.Kept { resource: w.resource.clone(), seen: seen.clone(), everyone })
+            tell(all, .Kept { resource: w.resource.clone(), seen: seen.clone(), everyone })
         } else if everyone {
-            let _ = news.send(.AllTouched)
+            tell(all, .AllTouched)
         } else {
-            for key in relink(mut links, seen, w.to, primary.resource) { let _ = news.send(.Touched(key.clone())) }
+            for key in relink(mut links, seen, w.to, primary.resource) { tell(all, .Touched(key.clone())) }
         }
     }?
 }
@@ -223,7 +277,7 @@ priv fn relink(mut links: Map<str, str>, seen: Seen<kube.Dynamic>, link: Link, k
 }
 
 /// Takes in one piece of news, and queues what it affects.
-priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut cache: Cache, mut queue: Queue, item: News<K>, kind: kube.ResourceType) fails { kube.Error } {
+priv fn hear<K: std.Clone>(mut store: Map<str, K>, cache: Cache, mut queue: Queue, item: News<K>, kind: kube.ResourceType) fails { kube.Error } {
     match item {
         .All { objects } => {
             for key in store.keys() { if !objects.contains(key) { queue.add(key) } }
@@ -241,45 +295,75 @@ priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut cache: Cache, mut queue: 
         .Touched { key } => queue.add(key),
         .AllTouched => for key in store.keys() { queue.add(key) },
         .Kept { resource, seen, everyone } => {
-            for key in take_in(mut cache, resource, seen, kind) { queue.add(key) }
+            for key in take_in(cache, resource, seen, kind) { queue.add(key) }
             if everyone { for key in store.keys() { queue.add(key) } }
         },
         .Failed { error } => fail error.clone(),
     }
 }
 
-priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut cache: Cache, news: std.sync.Channel<News<K>>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
+priv fn work_on<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let c = all.c
     let who = label("controller", if c.name.is_empty() { std.text.ascii_lower_str(c.api.resource.kind) } else { c.name.clone() })
-    let store: Map<str, K> = Map.new()
-    let queue = Queue.new()
-    // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that
-    // could delete what should stay.
-    let listed = false
-    while !(listed && is_loaded(cache)) && !cancelled() {
-        if news.recv_timeout(1_000_000_000) is .Ok(item) {
-            hear(mut store, mut cache, mut queue, item, c.api.resource)?
-            if item is .All { .. } { listed = true }
-        }
-    }
     while !cancelled() {
-        while news.try_recv() is .Ok(item) { hear(mut store, mut cache, mut queue, item, c.api.resource)? }
         let now = std.sys.Clock.now()
-        let taken = queue.take(now)
-        Metrics.set("workqueue_depth", who, queue.depth())
-        if taken is .Some(key) {
-            let parts = key.split("/")
-            let req: Request<K> = Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: store.lookup(key) }
-            let result = reconcile(req, cache)
-            Metrics.observe("controller_runtime_reconcile_time_seconds", who, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
-            settle(c, who, mut queue, key, result)
+        let turn = next_turn(all, who, now)?
+        let .Some(req) = turn.0 else {
+            idle(all, turn.1)
             continue
         }
-        // Wake at least once a second to notice cancellation, which doesn't wake a channel.
-        let until = queue.next_due() ?? std.u64.MAX
-        let wait = std.num.clamp<u64>(until - std.num.min<u64>(until, now), 1, 1_000_000_000)
-        if news.recv_timeout(wait) is .Ok(item) { hear(mut store, mut cache, mut queue, item, c.api.resource)? }
+        let result = reconcile(req, all.cache)
+        Metrics.observe("controller_runtime_reconcile_time_seconds", who, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
+        let key = key_of(req.ns, req.name)
+        let desk: Desk<K> = all.desk.recv() ?? empty_desk()
+        desk.queue.done(key)
+        settle(c, who, mut desk.queue, key, result)
+        Metrics.set("controller_runtime_active_workers", who, desk.queue.active_count())
+        let _ = all.desk.send(move desk)
     }
+}
+
+/// Waits for the bell, or until `until`.
+priv fn idle<K>(all: Workers<K>, until: u64) needs { std.tasks.Tasks, std.sys.Clock } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        // Wake at least once a second to notice cancellation, which doesn't wake a channel.
+        if all.bell.recv_timeout(std.num.min<u64>(until - now, 1_000_000_000)) is .Ok(_) { return }
+        if cancelled() { return }
+    }
+}
+
+/// Takes in the news, then picks something to work on. If there's nothing, says when to look again.
+priv fn next_turn<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, who: str, now: u64) -> (Option<Request<K>>, u64) needs { Metrics } fails { kube.Error } {
+    let desk: Desk<K> = all.desk.recv() ?? empty_desk()
+    // Reading the news only while holding the desk keeps it in order.
+    let bad: Option<kube.Error> = .None
+    while bad.is_none() {
+        let .Ok(item) = all.news.try_recv() else { break }
+        let heard: Result<(), kube.Error> = try hear(mut desk.store, all.cache, mut desk.queue, item, all.c.api.resource)
+        if heard is .Err(e) { bad = .Some(e.clone()) }
+        if item is .All { .. } { desk.listed = true }
+    }
+    let turn: (Option<Request<K>>, u64) = (.None, std.u64.MAX)
+    // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that
+    // could delete what should stay.
+    if bad.is_none() && desk.listed && is_loaded(all.cache) {
+        if desk.queue.take(now) is .Some(key) {
+            let parts = key.split("/")
+            turn.0 = .Some(Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: desk.store.lookup(key) })
+        }
+        turn.1 = desk.queue.next_due() ?? std.u64.MAX
+        Metrics.set("workqueue_depth", who, desk.queue.depth())
+        Metrics.set("controller_runtime_active_workers", who, desk.queue.active_count())
+    }
+    // There's more to do, so wake another worker, who does the same.
+    let more = desk.queue.depth() > 0
+    let _ = all.desk.send(move desk)
+    if bad is .Some(e) { fail e.clone() }
+    if more && turn.0.is_some() { let _ = all.bell.try_send(true) }
+    turn
 }
 
 /// Decides when to look at `key` again.

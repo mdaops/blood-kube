@@ -1,7 +1,7 @@
 /// The keys waiting for work. Pure: the caller says what time it is.
 ///
 /// A key is in the queue at most once, however many events name it, and one that keeps failing
-/// waits longer each time.
+/// waits longer each time. A key that's being worked on isn't given out again until it's `done`.
 namespace kube.runtime
 
 pub struct Queue {
@@ -9,12 +9,18 @@ pub struct Queue {
     /// When each delayed key is due, in nanoseconds.
     priv later: Map<str, u64>,
     priv failures: Map<str, u64>,
+    /// The keys being worked on, and whether something changed since.
+    priv active: Map<str, bool>,
 }
 
-pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new() } }
+pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new(), active: Map.new() } }
 
 /// Work on `key` as soon as possible. Something changed, so any wait is over.
 pub fn Queue.add(mut q: Queue, key: str) {
+    if q.active.contains(key) {
+        q.active.insert(key.clone(), true)
+        return
+    }
     let _ = q.later.remove(key)
     if !q.ready.contains(key) { q.ready.push(key.clone()) }
 }
@@ -34,8 +40,15 @@ pub fn Queue.take(mut q: Queue, now: u64) -> Option<str> {
     if q.ready.is_empty() { return .None }
     let first = q.ready[0].clone()
     q.ready = q.ready.slice(1, q.ready.len())
+    q.active.insert(first.clone(), false)
     .Some(first)
 }
+
+/// Work on `key` has ended, well or not. If something changed meanwhile it's ready again.
+pub fn Queue.done(mut q: Queue, key: str) { if q.active.remove(key) ?? false { q.add(key) } }
+
+/// How many keys are being worked on.
+pub fn Queue.active_count(q: Queue) -> u64 { q.active.len() }
 
 /// When to look again if nothing arrives. `.None` when nothing is waiting.
 pub fn Queue.next_due(q: Queue) -> Option<u64> {

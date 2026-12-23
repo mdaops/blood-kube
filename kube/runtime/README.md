@@ -11,6 +11,7 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 |---|---|---|
 | `Reconciler`, `ctrl.Result` | the callback, `Action.Done` or `.RequeueAfter` | [`controller.blood`](controller.blood) |
 | `For`, `Owns`, `Watches` | `api`, `owns`, `watches` | [`controller.blood`](controller.blood) |
+| `MaxConcurrentReconciles` | `Workers` | [`controller.blood`](controller.blood) |
 | work queue | | [`queue.blood`](queue.blood) |
 | `SetControllerReference` | `controlled_by` | [`controller.blood`](controller.blood) |
 | `controllerutil` finalizers | `finalized` | [`finalizer.blood`](finalizer.blood) |
@@ -25,7 +26,8 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 
 ## How it behaves
 
-- Each watched type has a task and a connection. One worker does the reconciling, one object at a time.
+- Each watched type has a task and a connection. `run` reconciles one object at a time. `Workers` does several.
+- An object is never reconciled twice at once. If it changes meanwhile, it comes up again.
 - The callback gets the object as last seen, which can be a moment out of date, or `.None` once it has gone. It isn't
   called until everything has been listed, so `.None` never means "not seen yet".
 - Owner references only work within a namespace. Across namespaces, put the owner's `namespace/name` in an annotation
@@ -33,6 +35,18 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 - Dropped watches resume, expired ones list again, and an object that fails is retried with growing waits.
 - Until the first list works, a 403 or 404 ends the program, because the permissions or the type are probably missing.
 - `serve` stops on `SIGTERM` and hands over the lease before exiting.
+
+## Several workers
+
+Blood can't run a caller's closure in several tasks, so you start the tasks, and each one calls `work`:
+
+```rust
+let all = kube.runtime.Workers.open(c)?
+defer kube.runtime.Workers.close(move all)
+std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+```
+
+Number 0 also does the watching, so there must be one.
 
 ## Reading from the cache
 
@@ -49,10 +63,11 @@ cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads t
 - `reconcile` isn't called until every kept type has been listed.
 - The cache holds only what matches the watch's selector. Reading a type that isn't kept is an error, not an empty
   answer, and only one watch can keep a type.
-- It can be a moment out of date, and doesn't yet show what `reconcile` just wrote. "Already exists" may mean your own
+- It can change between two reads. It can be a moment out of date, and doesn't yet show what `reconcile` just wrote. "Already exists" may mean your own
   object, so check with the server, and do the same before deleting something because its owner has gone.
   [`examples/sync`](../../examples/sync/) does both.
-- To call a `reconcile` on its own in a test, fill a cache with `Cache.load(controller)`.
+- To call a `reconcile` on its own in a test, fill a cache with `Cache.load(controller)`, and end it with
+  `Cache.close`.
 
 ## Metrics, health and limits
 
@@ -68,7 +83,8 @@ provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.L
 - `/healthz`, `/readyz` and `/metrics` are on that port, whether or not this copy leads. They have no sign-in, so limit
   who can reach the port if that matters to you.
 - The metric names are those of `controller-runtime`: `controller_runtime_reconcile_total`,
-  `controller_runtime_reconcile_errors_total`, `controller_runtime_reconcile_time_seconds`, `workqueue_depth`,
+  `controller_runtime_reconcile_errors_total`, `controller_runtime_reconcile_time_seconds`, `controller_runtime_active_workers`,
+  `workqueue_depth`,
   `leader_election_master_status` and `rest_client_requests_total`. Add your own through `Metrics`. Provide
   `Metrics.Null` to keep none.
 - `Limited(per_second, burst, retries)` spaces calls out, waits when the server is busy, and retries reads whose
@@ -82,5 +98,4 @@ with state must keep it in a `Channel`, because the simulator has no mutexes.
 
 ## Limits
 
-- One worker per controller.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.

@@ -189,28 +189,34 @@ test "a copy that can't be updated is replaced, and one bad namespace doesn't ho
         let _ = maps("home").create(map("cfg", "a, b", "1"))?
         let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
         provide { ClosedNamespace("a") } {
-            let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)
+            let end: Result<kube.runtime.Action, kube.Error> = try caught_up(req)
             assert end is .Err { .. }
         }
         assert value("a", "cfg")? == "-" && value("b", "cfg")? == "1"
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
+        let _ = caught_up(req)?
         // Nothing to do means no writes at all.
         let sent = writes()
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
+        let _ = caught_up(req)?
         assert writes() == sent
         let first = maps("a").patch("cfg", .Merge("{\"immutable\":true}"))?
         req.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
+        let _ = caught_up(req)?
         let second = maps("a").get("cfg")?
         assert second.data == one("2") && second.immutable.is_none() && second.metadata.uid != first.metadata.uid
         // What we last saw said it was gone, but the server says otherwise.
         req.object = .None
-        assert reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)? is .RequeueAfter { .. }
+        assert caught_up(req)? is .RequeueAfter { .. }
         assert value("a", "cfg")? == "2"
     }
 }
 
-/// What the cache holds once it has caught up.
+/// One look, with a cache that has caught up.
+priv fn caught_up(req: kube.runtime.Request<kube.core.v1.ConfigMap>) -> kube.runtime.Action needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let cache = seen()?
+    defer kube.runtime.Cache.close(move cache)
+    reconcile<kube.core.v1.ConfigMap>(rules(), req, cache)?
+}
+
 priv fn seen() -> kube.runtime.Cache needs { kube.Server } fails { kube.Error } { kube.runtime.Cache.load(controller<kube.core.v1.ConfigMap>())? }
 
 priv fn writes() -> u64 needs { kube.Server.MemoryControl } {
@@ -334,6 +340,7 @@ test "a cache that's behind doesn't mistake our copies for someone else's" {
         let _ = maps("home").create(map("cfg", "a", "1"))?
         let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
         let behind = seen()?
+        defer kube.runtime.Cache.close(move behind)
         let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)?
         assert value("a", "cfg")? == "1"
         // The same again, before the cache has heard of the copy.
@@ -342,10 +349,11 @@ test "a cache that's behind doesn't mistake our copies for someone else's" {
         let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)
         assert end is .Err { .. }
         assert reasons()?.is_empty()
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
+        let _ = caught_up(req)?
         assert value("a", "cfg")? == "2"
         // With nothing to do, it doesn't ask the server anything.
         let ready = seen()?
+        defer kube.runtime.Cache.close(move ready)
         let sent = kube.Server.MemoryControl.requests().len()
         let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, ready)?
         assert kube.Server.MemoryControl.requests().len() == sent
@@ -366,7 +374,7 @@ test "an object whose two marks disagree isn't a copy" {
         m.annotations.insert(FROM.clone(), "home/cfg")
         let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: m, data: one("theirs") })?
         let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
+        let _ = caught_up(req)?
         assert value("a", "cfg")? == "theirs" && reasons()? == ["NameTaken"]
     }
 }
