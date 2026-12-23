@@ -121,9 +121,15 @@ Each package's README lists its own limits.
 
 ## Roadmap
 
-1. Exec and port-forward.
-2. One cache shared by several controllers, as in Go's `Manager`.
-3. Leader election proved with Blood's `verify` model checker.
+What operators need comes first.
+
+1. One cache shared by several controllers, as in Go's `Manager`.
+2. Admission webhooks: checking objects, or filling in defaults, as they're saved.
+3. CRDs with several versions, and conversion between them.
+4. Leader election proved with Blood's `verify` model checker.
+
+Not planned: `exec` and port-forward, which are for tools like `kubectl` more than for operators. Proxies and
+impersonation can come when someone needs them.
 
 ## Licence
 
