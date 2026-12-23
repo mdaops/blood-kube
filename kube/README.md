@@ -1,0 +1,75 @@
+# kube
+
+A typed Kubernetes client: the part of blood-kube that plays Go's `client-go`, or kube-rs's `kube-client` and
+`kube-core`. The operator runtime lives in [`runtime/`](runtime/).
+
+```rust
+let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
+let one = maps.get("settings")?
+let all = maps.list_all(std.Default.default())?
+let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
+```
+
+## Verbs
+
+| Go | Here |
+|---|---|
+| `Get`, `List`, `Create`, `Update`, `Delete` | `get`, `list`, `create`, `replace`, `delete` |
+| `Get` + `IsNotFound` | `get_opt` |
+| `UpdateStatus` | `replace_status`, `patch_status`, `apply_status` |
+| `Patch(ApplyPatchType)` | `apply` |
+| `Watch` | `watch`: one connection, no reconnecting |
+| `apierrors.IsConflict` | `e.is_conflict()` |
+| dynamic client | `Api.dynamic` |
+| fake clientset | `kube.Server.Memory` |
+
+## Types
+
+[`generated/`](generated/) holds the 29 kinds listed in [`types.txt`](types.txt) and everything inside them, 317 types
+in all. They are tested against the filled-in samples Kubernetes uses for its own.
+
+Any type of your own works: derive `std.Json` and add two short `impl`s, as in
+[`examples/site/site.blood`](../examples/site/site.blood). Generate more with [`kube-gen`](../kube-gen/).
+
+## Connecting
+
+In a pod, with its service account:
+
+```rust
+provide { std.sys.Host, http.DnsLookup } {
+    let config = kube.Config.in_cluster()?
+    provide { kube.ClusterRoots } { provide { kube.Server.Live(config) } {
+        // use kube.Api here
+    } }
+}
+```
+
+The token is read again for every request, because Kubernetes rotates it. To connect from your own machine with a
+kubeconfig, use [`kubeconfig`](../kubeconfig/). [`examples/site/main.blood`](../examples/site/main.blood) also shows
+`kubectl proxy`, and HTTPS with your own CA and token files.
+
+## Safety choices
+
+- `replace` needs the resource version you read. Without one it could silently undo someone else's change.
+- An empty name is refused before sending, because `DELETE` without a name deletes the whole collection.
+- A token is never sent without TLS, and only the cluster's own CA is trusted.
+
+## Testing with the fake
+
+Code that `needs { kube.Server }` runs unchanged on `kube.Server.Memory`. The fake is checked against output recorded
+from Kubernetes 1.38 (in [`testdata/`](testdata/)). To repeat that recording on a **test** cluster (it creates and
+deletes `demo-*` objects):
+
+```sh
+kubectl apply -f examples/site/site-crd.yaml
+kubectl proxy --port=8001 &
+blood build demo.main -o ./kube-demo && ./kube-demo http://127.0.0.1:8001 default
+```
+
+## Limits
+
+- `kube.Server.Live` relies on Blood's own TLS: unaudited pre-alpha code that speaks TLS 1.3 and nothing older.
+- `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
+- One connection per call, with no pooling, and no automatic retries.
+- The fake doesn't check schemas, set defaults, run controllers or delete owned objects. It knows merge patch and
+  apply, not strategic or JSON patch, and only `apply` takes ownership of fields.
