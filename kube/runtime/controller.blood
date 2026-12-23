@@ -22,6 +22,9 @@ pub struct Watch {
     pub resource: kube.ResourceType,
     pub selector: Selector = Selector {},
     pub to: Link,
+    /// Keep the objects in memory, for `reconcile` to read from its `Cache`. Only one watch of a
+    /// type can. Its selector applies: what doesn't match isn't kept.
+    pub keep: bool = false,
 }
 
 pub enum Link {
@@ -48,24 +51,25 @@ pub struct Controller<K> {
 /// Calls `reconcile` for every `K` that exists, and again whenever it goes, or it or something
 /// linked to it changes. Runs until it's cancelled or can't go on.
 ///
-/// Write the callback as `{ x => try reconcile(x) }`: a failure is logged and retried, waiting
-/// longer each time.
+/// Write the callback as `{ ask, cache => try reconcile(ask, cache) }`: a failure is logged and
+/// retried, waiting longer each time.
 ///
 /// `reconcile` gets the object as last seen, which can be a moment out of date, and runs for one
-/// object at a time. It must be safe to repeat. It isn't called until every `K` has been listed,
-/// so `.None` means gone, not "not seen yet".
+/// object at a time. It must be safe to repeat. It isn't called until every `K`, and everything
+/// the watches `keep`, has been listed, so `.None` means gone, not "not seen yet".
 ///
 /// An object can go while no copy of the program is running. Things linked to it by annotation
 /// still bring it up at the next start. For things outside the cluster, use `finalized`.
-pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>| -> Result<Action, kube.Error>)
+pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let cache = new_cache(watches_of(c))?
     let news: std.sync.Channel<News<K>> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move news)
     // The watchers get tasks of their own. The work happens here, on the caller's.
     let end: Result<(), kube.Error> = scope {
         let primary = fork { follow_primary(c, news) }
         let owned = fork { follow_owned(c, news) }
-        let end: Result<(), kube.Error> = try work(c, news, reconcile)
+        let end: Result<(), kube.Error> = try work(c, mut cache, news, reconcile)
         std.tasks.Task.cancel(move primary)
         std.tasks.Task.cancel(move owned)
         end
@@ -84,6 +88,8 @@ priv enum News<K> {
     Touched { key: str },
     /// Something that matters to every object changed.
     AllTouched,
+    /// Something changed among the objects of a type that's kept.
+    Kept { resource: kube.ResourceType, seen: Seen<kube.Dynamic>, everyone: bool },
     /// A watcher can't go on.
     Failed { error: kube.Error },
 }
@@ -137,10 +143,20 @@ priv fn linked(m: kube.ObjectMeta, link: Link, kind: kube.ResourceType) -> Optio
     }
 }
 
-priv fn follow_owned<K: std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
-    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
+priv fn watches_of<K>(c: Controller<K>) -> Vec<Watch> {
     let all: Vec<Watch> = c.watches.clone()
     for r in c.owns { all.push(Watch { resource: r.clone(), to: .Owner }) }
+    all
+}
+
+/// The namespace to watch, or `.None` for all of them.
+priv fn reach<K>(primary: kube.Api<K>, w: Watch) -> Option<str> {
+    if w.resource.scope == .Cluster { .None } else { primary.ns.clone() }
+}
+
+priv fn follow_owned<K: std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
+    let all = watches_of(c)
     let n = all.len()
     if n == 0 {
         // Nothing to watch, so just wait to be cancelled.
@@ -152,12 +168,15 @@ priv fn follow_owned<K: std.Portable>(c: Controller<K>, news: std.sync.Channel<N
 
 priv fn follow_linked<K: std.Portable>(primary: kube.Api<K>, w: Watch, news: std.sync.Channel<News<K>>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
-    let ns = if w.resource.scope == .Cluster { Option<str>.None } else { primary.ns.clone() }
+    let ns = reach(primary, w)
     let everyone = w.to is .Everyone
     // Which `K` each object leads to, to notice one deleted while we weren't watching.
     let links: Map<str, str> = Map.new()
     follow<kube.Dynamic>(kube.Api.dynamic(w.resource, ns), w.selector) { seen =>
-        if everyone {
+        if w.keep {
+            // The worker finds the links itself, so it never queues a `K` before it has the news.
+            let _ = news.send(.Kept { resource: w.resource.clone(), seen: seen.clone(), everyone })
+        } else if everyone {
             let _ = news.send(.AllTouched)
         } else {
             for key in relink(mut links, seen, w.to, primary.resource) { let _ = news.send(.Touched(key.clone())) }
@@ -202,7 +221,7 @@ priv fn relink(mut links: Map<str, str>, seen: Seen<kube.Dynamic>, link: Link, k
 }
 
 /// Takes in one piece of news, and queues what it affects.
-priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut queue: Queue, item: News<K>) fails { kube.Error } {
+priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut cache: Cache, mut queue: Queue, item: News<K>, kind: kube.ResourceType) fails { kube.Error } {
     match item {
         .All { objects } => {
             for key in store.keys() { if !objects.contains(key) { queue.add(key) } }
@@ -219,36 +238,40 @@ priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut queue: Queue, item: News<
         },
         .Touched { key } => queue.add(key),
         .AllTouched => for key in store.keys() { queue.add(key) },
+        .Kept { resource, seen, everyone } => {
+            for key in take_in(mut cache, resource, seen, kind) { queue.add(key) }
+            if everyone { for key in store.keys() { queue.add(key) } }
+        },
         .Failed { error } => fail error.clone(),
     }
 }
 
-priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>, reconcile: |Request<K>| -> Result<Action, kube.Error>)
+priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut cache: Cache, news: std.sync.Channel<News<K>>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     let store: Map<str, K> = Map.new()
     let queue = Queue.new()
     // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that
     // could delete what should stay.
     let listed = false
-    while !listed && !cancelled() {
+    while !(listed && is_loaded(cache)) && !cancelled() {
         if news.recv_timeout(1_000_000_000) is .Ok(item) {
-            hear(mut store, mut queue, item)?
-            listed = item is .All { .. }
+            hear(mut store, mut cache, mut queue, item, c.api.resource)?
+            if item is .All { .. } { listed = true }
         }
     }
     while !cancelled() {
-        while news.try_recv() is .Ok(item) { hear(mut store, mut queue, item)? }
+        while news.try_recv() is .Ok(item) { hear(mut store, mut cache, mut queue, item, c.api.resource)? }
         let now = std.sys.Clock.now()
         if queue.take(now) is .Some(key) {
             let parts = key.split("/")
             let ask: Request<K> = Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: store.lookup(key) }
-            settle(c, mut queue, key, reconcile(ask))
+            settle(c, mut queue, key, reconcile(ask, cache))
             continue
         }
         // Wake at least once a second to notice cancellation, which doesn't wake a channel.
         let until = queue.next_due() ?? std.u64.MAX
         let wait = std.num.clamp<u64>(until - std.num.min<u64>(until, now), 1, 1_000_000_000)
-        if news.recv_timeout(wait) is .Ok(item) { hear(mut store, mut queue, item)? }
+        if news.recv_timeout(wait) is .Ok(item) { hear(mut store, mut cache, mut queue, item, c.api.resource)? }
     }
 }
 

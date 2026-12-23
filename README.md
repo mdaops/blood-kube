@@ -52,7 +52,7 @@ Your own types work too: derive `std.Json` and add two short `impl`s. For types 
 
 ```rust
 let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { ask => try reconcile(ask) }?
+kube.runtime.run(c) { ask, cache => try reconcile(ask, cache) }?
 ```
 
 See [`kube/runtime/`](kube/runtime/).
@@ -114,17 +114,17 @@ Not yet tested: clusters with real nodes, the Dockerfiles, and login commands ag
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
 - One connection per call, no pooling and no automatic retries.
 - One worker per controller, and no metrics or health endpoints yet.
-- No shared cache yet: `reconcile` asks the server each time it reads another type.
+- Each controller has a cache of its own, so two that keep the same type both watch and store it.
 - Nothing writes a CRD from a Blood type yet.
 
 Each package's README lists its own limits.
 
 ## Roadmap
 
-1. Shared cache for reads in `reconcile` (Go's informer cache / kube-rs `reflector` store).
-2. Metrics and health endpoints.
-3. Several workers per controller.
-4. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
+1. Metrics and health endpoints.
+2. Several workers per controller.
+3. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
+4. One cache shared by several controllers, as in Go's `Manager`.
 5. Leader election proved with Blood's `verify` model checker.
 
 ## Licence

@@ -4,7 +4,7 @@ Controllers for writing operators: the part Go's `controller-runtime` plays, or 
 
 ```rust
 let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { ask => try reconcile(ask) }?
+kube.runtime.run(c) { ask, cache => try reconcile(ask, cache) }?
 ```
 
 | Go | Here | File |
@@ -18,6 +18,7 @@ kube.runtime.run(c) { ask => try reconcile(ask) }?
 | `Manager`, `SetupSignalHandler` | `serve` | [`serve.blood`](serve.blood) |
 | `EventRecorder` | `record` | [`event.blood`](event.blood) |
 | informer | `follow` | [`follow.blood`](follow.blood) |
+| lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
 
 ## How it behaves
 
@@ -30,6 +31,26 @@ kube.runtime.run(c) { ask => try reconcile(ask) }?
 - Until the first list works, a 403 or 404 ends the program, because the permissions or the type are probably missing.
 - `serve` stops on `SIGTERM` and hands over the lease before exiting.
 
+## Reading from the cache
+
+A watch with `keep: true` holds its objects in memory, so `reconcile` can read them without asking the server:
+
+```rust
+let namespaces = kube.runtime.Watch { resource: namespace_type, to: .Everyone, keep: true }
+
+cache.get<kube.core.v1.Namespace>("", "team-a")?     // one, or .None
+cache.list<kube.core.v1.Namespace>()?                // all of them
+cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads to home/login
+```
+
+- `reconcile` isn't called until every kept type has been listed.
+- The cache holds only what matches the watch's selector. Reading a type that isn't kept is an error, not an empty
+  answer, and only one watch can keep a type.
+- It can be a moment out of date, and doesn't yet show what `reconcile` just wrote. "Already exists" may mean your own
+  object, so check with the server, and do the same before deleting something because its owner has gone.
+  [`examples/sync`](../../examples/sync/) does both.
+- To call a `reconcile` on its own in a test, fill a cache with `Cache.load(controller)`.
+
 ## Testing
 
 Tests run operators on a simulated clock: provide `kube.Server.Memory`, `std.tasks.Tasks.Deterministic` and
@@ -40,4 +61,4 @@ with state must keep it in a `Channel`, because the simulator has no mutexes.
 
 - One worker per controller.
 - No metrics or health endpoints.
-- No shared cache: `reconcile` asks the server each time it reads another type.
+- Each controller has a cache of its own, so two that keep the same type both watch and store it.
