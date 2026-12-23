@@ -1,0 +1,36 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.storage.v1
+
+/// StorageClass describes the parameters for a class of storage for which PersistentVolumes
+/// can be dynamically provisioned.
+@derive(std.Json, Eq)
+pub struct StorageClass {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// provisioner indicates the type of the provisioner.
+    pub provisioner: str,
+    /// allowVolumeExpansion shows whether the storage class allow volume expand.
+    @std.Json(omit_empty: true, rename: "allowVolumeExpansion") pub allow_volume_expansion: Option<bool> = .None,
+    /// allowedTopologies restrict the node topologies where volumes can be dynamically
+    /// provisioned.
+    @std.Json(omit_empty: true, rename: "allowedTopologies") pub allowed_topologies: Vec<kube.core.v1.TopologySelectorTerm> = [],
+    /// mountOptions controls the mountOptions for dynamically provisioned PersistentVolumes of
+    /// this storage class.
+    @std.Json(omit_empty: true, rename: "mountOptions") pub mount_options: Vec<str> = [],
+    /// parameters holds the parameters for the provisioner that should create volumes of this
+    /// storage class.
+    @std.Json(omit_empty: true) pub parameters: Map<str, str> = Map.new(),
+    /// reclaimPolicy controls the reclaimPolicy for dynamically provisioned PersistentVolumes of
+    /// this storage class.
+    @std.Json(omit_empty: true, rename: "reclaimPolicy") pub reclaim_policy: Option<str> = .None,
+    /// volumeBindingMode indicates how PersistentVolumeClaims should be provisioned and bound.
+    @std.Json(omit_empty: true, rename: "volumeBindingMode") pub volume_binding_mode: Option<str> = .None,
+}
+
+impl kube.Object for StorageClass { fn metadata(x: StorageClass) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for StorageClass {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "storage.k8s.io", version: "v1", kind: "StorageClass", plural: "storageclasses", scope: .Cluster }
+    }
+}

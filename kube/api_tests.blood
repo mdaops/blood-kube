@@ -208,3 +208,11 @@ test "a dynamic object keeps fields nobody modelled" {
         assert wrong
     }
 }
+
+test "an object just read can be applied" {
+    provide { kube.Server.Memory } {
+        let made = maps().create(config_map("a", "1"))?
+        made.metadata.managed_fields.push(Json { json: "{\"manager\":\"x\"}" })
+        assert maps().apply(made, ApplyOptions { field_manager: "me" })?.metadata.uid == made.metadata.uid
+    }
+}

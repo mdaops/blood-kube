@@ -1,0 +1,95 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.discovery.v1
+
+/// Endpoint represents a single logical "backend" implementing a service.
+@derive(std.Json, Eq)
+pub struct Endpoint {
+    /// addresses of this endpoint.
+    pub addresses: Vec<str> = [],
+    /// conditions contains information about the current status of the endpoint.
+    @std.Json(omit_empty: true) pub conditions: Option<kube.discovery.v1.EndpointConditions> = .None,
+    /// deprecatedTopology contains topology information part of the v1beta1 API.
+    @std.Json(omit_empty: true, rename: "deprecatedTopology") pub deprecated_topology: Map<str, str> = Map.new(),
+    /// hints contains information associated with how an endpoint should be consumed.
+    @std.Json(omit_empty: true) pub hints: Option<kube.discovery.v1.EndpointHints> = .None,
+    /// hostname of this endpoint.
+    @std.Json(omit_empty: true) pub hostname: Option<str> = .None,
+    /// nodeName represents the name of the Node hosting this endpoint.
+    @std.Json(omit_empty: true, rename: "nodeName") pub node_name: Option<str> = .None,
+    /// targetRef is a reference to a Kubernetes object that represents this endpoint.
+    @std.Json(omit_empty: true, rename: "targetRef") pub target_ref: Option<kube.core.v1.ObjectReference> = .None,
+    /// zone is the name of the Zone this endpoint exists in.
+    @std.Json(omit_empty: true) pub zone: Option<str> = .None,
+}
+
+/// EndpointConditions represents the current condition of an endpoint.
+@derive(std.Json, Eq)
+pub struct EndpointConditions {
+    /// ready indicates that this endpoint is ready to receive traffic, according to whatever
+    /// system is managing the endpoint.
+    @std.Json(omit_empty: true) pub ready: Option<bool> = .None,
+    /// serving indicates that this endpoint is able to receive traffic, according to whatever
+    /// system is managing the endpoint.
+    @std.Json(omit_empty: true) pub serving: Option<bool> = .None,
+    /// terminating indicates that this endpoint is terminating.
+    @std.Json(omit_empty: true) pub terminating: Option<bool> = .None,
+}
+
+/// EndpointHints provides hints describing how an endpoint should be consumed.
+@derive(std.Json, Eq)
+pub struct EndpointHints {
+    /// forNodes indicates the node(s) this endpoint should be consumed by when using topology
+    /// aware routing.
+    @std.Json(omit_empty: true, rename: "forNodes") pub for_nodes: Vec<kube.discovery.v1.ForNode> = [],
+    /// forZones indicates the zone(s) this endpoint should be consumed by when using topology
+    /// aware routing.
+    @std.Json(omit_empty: true, rename: "forZones") pub for_zones: Vec<kube.discovery.v1.ForZone> = [],
+}
+
+/// EndpointPort represents a Port used by an EndpointSlice
+@derive(std.Json, Eq)
+pub struct EndpointPort {
+    /// The application protocol for this port.
+    @std.Json(omit_empty: true, rename: "appProtocol") pub app_protocol: Option<str> = .None,
+    /// name represents the name of this port.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// port represents the port number of the endpoint.
+    @std.Json(omit_empty: true) pub port: Option<i64> = .None,
+    /// protocol represents the IP protocol for this port.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+}
+
+/// EndpointSlice represents a set of service endpoints.
+@derive(std.Json, Eq)
+pub struct EndpointSlice {
+    /// addressType specifies the type of address carried by this EndpointSlice.
+    @std.Json(rename: "addressType") pub address_type: str,
+    /// Standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// endpoints is a list of unique endpoints in this slice.
+    @std.Json(omit_empty: true) pub endpoints: Vec<kube.discovery.v1.Endpoint> = [],
+    /// ports specifies the list of network ports exposed by each endpoint in this slice.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.discovery.v1.EndpointPort> = [],
+}
+
+impl kube.Object for EndpointSlice { fn metadata(x: EndpointSlice) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for EndpointSlice {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "discovery.k8s.io", version: "v1", kind: "EndpointSlice", plural: "endpointslices", scope: .Namespaced }
+    }
+}
+
+/// ForNode provides information about which nodes should consume this endpoint.
+@derive(std.Json, Eq)
+pub struct ForNode {
+    /// name represents the name of the node.
+    pub name: str,
+}
+
+/// ForZone provides information about which zones should consume this endpoint.
+@derive(std.Json, Eq)
+pub struct ForZone {
+    /// name represents the name of the zone.
+    pub name: str,
+}

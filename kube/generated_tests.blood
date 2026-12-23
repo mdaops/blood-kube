@@ -1,0 +1,87 @@
+/// Every generated type against Kubernetes' own filled-in sample of it, from
+/// `staging/src/k8s.io/api/testdata`: nothing in the JSON may be lost on the way through.
+namespace kube
+
+priv fn round_trip<K: Object + Resource + std.Json>(text: str) -> str fails { Error } {
+    let x: K = decode<K>(text)?
+    if x.metadata().name != "nameValue" { return "metadata" }
+    let back = decode<std.json.Value>(to_body(x, Resource.resource_type<K>())?)?
+    first_loss(decode<std.json.Value>(text)?, back, "")
+}
+
+/// The path of the first thing in `a` that `b` lacks, or empty. Kubernetes and Go both treat
+/// an empty list as absent.
+priv fn first_loss(a: std.json.Value, b: std.json.Value, at: str) -> str {
+    if a.is_object() {
+        for k in keys_of(a) {
+            let x = field_of(a, k) ?? .Null
+            if x.is_null() || (x.is_array() && x.len() == 0) { continue }
+            // One sample has a map entry that is `null`, and dropping it leaves the map empty.
+            if x.is_object() && x.len() > 0 && !keys_of(x).any({ n => !(field_of(x, n) ?? .Null).is_null() }) { continue }
+            let .Some(y) = field_of(b, k) else { return "$at.$k" }
+            let deeper = first_loss(x, y, "$at.$k")
+            if !deeper.is_empty() { return deeper }
+        }
+        return ""
+    }
+    if a is .List { items } {
+        let xs = items
+        if b is .List { items } {
+            if xs.len() != items.len() { return at.clone() }
+            for i in 0..xs.len() {
+                let deeper = first_loss(xs.get(i), items.get(i), "$at[$i]")
+                if !deeper.is_empty() { return deeper }
+            }
+            return ""
+        }
+        return at.clone()
+    }
+    if same(a, b) { "" } else { at.clone() }
+}
+
+test "Kubernetes' samples survive the generated types" {
+    provide { std.sys.Host } {
+        let bad: Vec<str> = []
+        check<kube.apps.v1.DaemonSet>(mut bad, "apps.v1.DaemonSet.json")?
+        check<kube.apps.v1.Deployment>(mut bad, "apps.v1.Deployment.json")?
+        check<kube.apps.v1.ReplicaSet>(mut bad, "apps.v1.ReplicaSet.json")?
+        check<kube.apps.v1.StatefulSet>(mut bad, "apps.v1.StatefulSet.json")?
+        check<kube.autoscaling.v2.HorizontalPodAutoscaler>(mut bad, "autoscaling.v2.HorizontalPodAutoscaler.json")?
+        check<kube.batch.v1.CronJob>(mut bad, "batch.v1.CronJob.json")?
+        check<kube.batch.v1.Job>(mut bad, "batch.v1.Job.json")?
+        check<kube.discovery.v1.EndpointSlice>(mut bad, "discovery.k8s.io.v1.EndpointSlice.json")?
+        check<kube.networking.v1.Ingress>(mut bad, "networking.k8s.io.v1.Ingress.json")?
+        check<kube.networking.v1.IngressClass>(mut bad, "networking.k8s.io.v1.IngressClass.json")?
+        check<kube.networking.v1.NetworkPolicy>(mut bad, "networking.k8s.io.v1.NetworkPolicy.json")?
+        check<kube.policy.v1.PodDisruptionBudget>(mut bad, "policy.v1.PodDisruptionBudget.json")?
+        check<kube.rbac.v1.ClusterRole>(mut bad, "rbac.authorization.k8s.io.v1.ClusterRole.json")?
+        check<kube.rbac.v1.ClusterRoleBinding>(mut bad, "rbac.authorization.k8s.io.v1.ClusterRoleBinding.json")?
+        check<kube.rbac.v1.Role>(mut bad, "rbac.authorization.k8s.io.v1.Role.json")?
+        check<kube.rbac.v1.RoleBinding>(mut bad, "rbac.authorization.k8s.io.v1.RoleBinding.json")?
+        check<kube.storage.v1.StorageClass>(mut bad, "storage.k8s.io.v1.StorageClass.json")?
+        check<kube.core.v1.ConfigMap>(mut bad, "core.v1.ConfigMap.json")?
+        check<kube.core.v1.Event>(mut bad, "core.v1.Event.json")?
+        check<kube.core.v1.LimitRange>(mut bad, "core.v1.LimitRange.json")?
+        check<kube.core.v1.Namespace>(mut bad, "core.v1.Namespace.json")?
+        check<kube.core.v1.Node>(mut bad, "core.v1.Node.json")?
+        check<kube.core.v1.PersistentVolume>(mut bad, "core.v1.PersistentVolume.json")?
+        check<kube.core.v1.PersistentVolumeClaim>(mut bad, "core.v1.PersistentVolumeClaim.json")?
+        check<kube.core.v1.Pod>(mut bad, "core.v1.Pod.json")?
+        check<kube.core.v1.ResourceQuota>(mut bad, "core.v1.ResourceQuota.json")?
+        check<kube.core.v1.Secret>(mut bad, "core.v1.Secret.json")?
+        check<kube.core.v1.Service>(mut bad, "core.v1.Service.json")?
+        check<kube.core.v1.ServiceAccount>(mut bad, "core.v1.ServiceAccount.json")?
+        assert std.text.join(bad, "\n") == ""
+    }
+}
+
+priv fn check<K: Object + Resource + std.Json>(mut bad: Vec<str>, file: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("kube/testdata/$file")?
+    let lost = try { round_trip<K>(text)? } catch { e => e.describe() }
+    if !lost.is_empty() { bad.push("$file: $lost") }
+}
+
+test "a null list is an empty one" {
+    let role = decode<kube.rbac.v1.Role>("{\"metadata\":{\"name\":\"r\",\"labels\":null},\"rules\":null}")?
+    assert role.rules.is_empty() && role.metadata.name == "r"
+}

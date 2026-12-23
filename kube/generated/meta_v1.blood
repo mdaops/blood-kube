@@ -1,0 +1,42 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.meta.v1
+
+/// Condition contains details for one aspect of the current state of this API Resource.
+@derive(std.Json, Eq)
+pub struct Condition {
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(rename: "lastTransitionTime") pub last_transition_time: str,
+    /// reason contains a programmatic identifier indicating the reason for the condition's last
+    /// transition.
+    pub reason: str,
+    /// status of the condition, one of True, False, Unknown.
+    pub status: str,
+    /// type of condition in CamelCase or in foo.example.com/CamelCase.
+    @std.Json(rename: "type") pub type_: str,
+    /// message is a human readable message indicating details about the transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// observedGeneration represents the .metadata.generation that the condition was set based
+    /// upon.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+}
+
+/// A label selector is a label query over a set of resources.
+@derive(std.Json, Eq)
+pub struct LabelSelector {
+    /// matchExpressions is a list of label selector requirements.
+    @std.Json(omit_empty: true, rename: "matchExpressions") pub match_expressions: Vec<kube.meta.v1.LabelSelectorRequirement> = [],
+    /// matchLabels is a map of {key,value} pairs.
+    @std.Json(omit_empty: true, rename: "matchLabels") pub match_labels: Map<str, str> = Map.new(),
+}
+
+/// A label selector requirement is a selector that contains values, a key, and an operator
+/// that relates the key and values.
+@derive(std.Json, Eq)
+pub struct LabelSelectorRequirement {
+    /// key is the label key that the selector applies to.
+    pub key: str,
+    /// operator represents a key's relationship to a set of values.
+    pub operator: str,
+    /// values is an array of string values.
+    @std.Json(omit_empty: true) pub values: Vec<str> = [],
+}

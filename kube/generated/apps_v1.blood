@@ -1,0 +1,434 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.apps.v1
+
+/// DaemonSet represents the configuration of a daemon set.
+@derive(std.Json, Eq)
+pub struct DaemonSet {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the desired behavior of this daemon set.
+    pub spec: kube.apps.v1.DaemonSetSpec,
+    /// status is the current status of this daemon set.
+    @std.Json(omit_empty: true) pub status: Option<kube.apps.v1.DaemonSetStatus> = .None,
+}
+
+impl kube.Object for DaemonSet { fn metadata(x: DaemonSet) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for DaemonSet {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "apps", version: "v1", kind: "DaemonSet", plural: "daemonsets", scope: .Namespaced }
+    }
+}
+
+/// DaemonSetCondition describes the state of a DaemonSet at a certain point.
+@derive(std.Json, Eq)
+pub struct DaemonSetCondition {
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human readable string indicating details about the transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// status of the condition, one of True, False, Unknown.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// type of DaemonSet condition.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// DaemonSetSpec is the specification of a daemon set.
+@derive(std.Json, Eq)
+pub struct DaemonSetSpec {
+    /// selector is the label query to identify pods that are managed by the daemon set.
+    pub selector: kube.meta.v1.LabelSelector,
+    /// template describes the pod that will be created.
+    pub template: kube.core.v1.PodTemplateSpec,
+    /// minReadySeconds is the minimum number of seconds for which a newly created DaemonSet pod
+    /// should be ready without any of its container crashing, for it to be considered available.
+    @std.Json(omit_empty: true, rename: "minReadySeconds") pub min_ready_seconds: Option<i64> = .None,
+    /// revisionHistoryLimit is the maximum number of old revisions to retain to allow rollback.
+    @std.Json(omit_empty: true, rename: "revisionHistoryLimit") pub revision_history_limit: Option<i64> = .None,
+    /// updateStrategy to replace existing DaemonSet pods with new pods.
+    @std.Json(omit_empty: true, rename: "updateStrategy") pub update_strategy: Option<kube.apps.v1.DaemonSetUpdateStrategy> = .None,
+}
+
+/// DaemonSetStatus represents the current status of a daemon set.
+@derive(std.Json, Eq)
+pub struct DaemonSetStatus {
+    /// currentNumberScheduled is the number of nodes that are running at least 1 daemon pod and
+    /// are supposed to run the daemon pod.
+    @std.Json(rename: "currentNumberScheduled") pub current_number_scheduled: i64,
+    /// desiredNumberScheduled is the total number of nodes that should be running the daemon pod
+    /// (including nodes correctly running the daemon pod).
+    @std.Json(rename: "desiredNumberScheduled") pub desired_number_scheduled: i64,
+    /// numberMisscheduled is the number of nodes that are running the daemon pod, but are not
+    /// supposed to run the daemon pod.
+    @std.Json(rename: "numberMisscheduled") pub number_misscheduled: i64,
+    /// numberReady is the number of nodes that should be running the daemon pod and have one or
+    /// more of the daemon pod running with a Ready Condition.
+    @std.Json(rename: "numberReady") pub number_ready: i64,
+    /// collisionCount is the number of hash collisions for the DaemonSet.
+    @std.Json(omit_empty: true, rename: "collisionCount") pub collision_count: Option<i64> = .None,
+    /// conditions lists the latest available observations of a DaemonSet's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.apps.v1.DaemonSetCondition> = [],
+    /// numberAvailable is the number of nodes that should be running the daemon pod and have one
+    /// or more of the daemon pod running and available (ready for at least spec.minReadySeconds).
+    @std.Json(omit_empty: true, rename: "numberAvailable") pub number_available: Option<i64> = .None,
+    /// numberUnavailable is the number of nodes that should be running the daemon pod and have
+    /// none of the daemon pod running and available (ready for at least spec.minReadySeconds).
+    @std.Json(omit_empty: true, rename: "numberUnavailable") pub number_unavailable: Option<i64> = .None,
+    /// observedGeneration is the most recent generation observed by the daemon set controller.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// updatedNumberScheduled is the total number of nodes that are running updated daemon pod.
+    @std.Json(omit_empty: true, rename: "updatedNumberScheduled") pub updated_number_scheduled: Option<i64> = .None,
+}
+
+/// DaemonSetUpdateStrategy is a struct used to control the update strategy for a DaemonSet.
+@derive(std.Json, Eq)
+pub struct DaemonSetUpdateStrategy {
+    /// rollingUpdate config params.
+    @std.Json(omit_empty: true, rename: "rollingUpdate") pub rolling_update: Option<kube.apps.v1.RollingUpdateDaemonSet> = .None,
+    /// type of daemon set update.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// Deployment enables declarative updates for Pods and ReplicaSets.
+@derive(std.Json, Eq)
+pub struct Deployment {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the desired behavior of the Deployment.
+    pub spec: kube.apps.v1.DeploymentSpec,
+    /// status is the most recently observed status of the Deployment.
+    @std.Json(omit_empty: true) pub status: Option<kube.apps.v1.DeploymentStatus> = .None,
+}
+
+impl kube.Object for Deployment { fn metadata(x: Deployment) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Deployment {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "apps", version: "v1", kind: "Deployment", plural: "deployments", scope: .Namespaced }
+    }
+}
+
+/// DeploymentCondition describes the state of a deployment at a certain point.
+@derive(std.Json, Eq)
+pub struct DeploymentCondition {
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// lastUpdateTime is the last time this condition was updated.
+    @std.Json(omit_empty: true, rename: "lastUpdateTime") pub last_update_time: Option<str> = .None,
+    /// message is a human readable string indicating details about the transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// status of the condition, one of True, False, Unknown.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// type of deployment condition.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// DeploymentSchedulingConfiguration composes the reusable scheduling building blocks from
+/// scheduling.k8s.io for use on a Deployment.
+@derive(std.Json, Eq)
+pub struct DeploymentSchedulingConfiguration {
+    /// disruptionMode defines the mode in which the Deployment's pods can be disrupted.
+    @std.Json(omit_empty: true, rename: "disruptionMode") pub disruption_mode: Option<kube.scheduling.v1.WorkloadPodGroupDisruptionMode> = .None,
+    /// resourceClaims defines which ResourceClaims may be shared among Pods in the Deployment.
+    @std.Json(omit_empty: true, rename: "resourceClaims") pub resource_claims: Vec<kube.scheduling.v1.WorkloadPodGroupResourceClaim> = [],
+    /// schedulingConstraints defines optional scheduling constraints (e.g. topology) for the
+    /// Deployment's pods.
+    @std.Json(omit_empty: true, rename: "schedulingConstraints") pub scheduling_constraints: Option<kube.scheduling.v1.WorkloadPodGroupSchedulingConstraints> = .None,
+    /// schedulingPolicy defines the scheduling policy for this Deployment.
+    @std.Json(omit_empty: true, rename: "schedulingPolicy") pub scheduling_policy: Option<kube.scheduling.v1.WorkloadPodGroupSchedulingPolicy> = .None,
+}
+
+/// DeploymentSpec is the specification of the desired behavior of the Deployment.
+@derive(std.Json, Eq)
+pub struct DeploymentSpec {
+    /// selector is a label selector for pods.
+    pub selector: kube.meta.v1.LabelSelector,
+    /// template describes the pods that will be created.
+    pub template: kube.core.v1.PodTemplateSpec,
+    /// minReadySeconds is the minimum number of seconds for which a newly created pod should be
+    /// ready without any of its container crashing, for it to be considered available.
+    @std.Json(omit_empty: true, rename: "minReadySeconds") pub min_ready_seconds: Option<i64> = .None,
+    /// paused indicates that the deployment is paused.
+    @std.Json(omit_empty: true) pub paused: Option<bool> = .None,
+    /// progressDeadlineSeconds is the maximum time in seconds for a deployment to make progress
+    /// before it is considered to be failed.
+    @std.Json(omit_empty: true, rename: "progressDeadlineSeconds") pub progress_deadline_seconds: Option<i64> = .None,
+    /// replicas is the desired number of pods.
+    @std.Json(omit_empty: true) pub replicas: Option<i64> = .None,
+    /// revisionHistoryLimit is the maximum number of old ReplicaSets to retain to allow rollback.
+    @std.Json(omit_empty: true, rename: "revisionHistoryLimit") pub revision_history_limit: Option<i64> = .None,
+    /// scheduling defines the Workload-aware Scheduling configuration for this Deployment.
+    @std.Json(omit_empty: true) pub scheduling: Option<kube.apps.v1.DeploymentSchedulingConfiguration> = .None,
+    /// strategy to use to replace existing Deployment pods with new ones.
+    @std.Json(omit_empty: true) pub strategy: Option<kube.apps.v1.DeploymentStrategy> = .None,
+}
+
+/// DeploymentStatus is the most recently observed status of the Deployment.
+@derive(std.Json, Eq)
+pub struct DeploymentStatus {
+    /// availableReplicas is the total number of available non-terminating pods (ready for at least
+    /// minReadySeconds) targeted by this deployment.
+    @std.Json(omit_empty: true, rename: "availableReplicas") pub available_replicas: Option<i64> = .None,
+    /// collisionCount is the number of hash collisions for the Deployment.
+    @std.Json(omit_empty: true, rename: "collisionCount") pub collision_count: Option<i64> = .None,
+    /// conditions lists the latest available observations of a deployment's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.apps.v1.DeploymentCondition> = [],
+    /// observedGeneration is the generation observed by the deployment controller.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// readyReplicas is the total number of non-terminating pods targeted by this Deployment with
+    /// a Ready Condition.
+    @std.Json(omit_empty: true, rename: "readyReplicas") pub ready_replicas: Option<i64> = .None,
+    /// replicas is the total number of non-terminating pods targeted by this deployment (their
+    /// labels match the selector).
+    @std.Json(omit_empty: true) pub replicas: Option<i64> = .None,
+    /// terminatingReplicas is the number of terminating pods targeted by this deployment.
+    @std.Json(omit_empty: true, rename: "terminatingReplicas") pub terminating_replicas: Option<i64> = .None,
+    /// unavailableReplicas is the total number of unavailable pods targeted by this deployment.
+    @std.Json(omit_empty: true, rename: "unavailableReplicas") pub unavailable_replicas: Option<i64> = .None,
+    /// updatedReplicas is total number of non-terminating pods targeted by this deployment that
+    /// have the desired template spec.
+    @std.Json(omit_empty: true, rename: "updatedReplicas") pub updated_replicas: Option<i64> = .None,
+}
+
+/// DeploymentStrategy describes how to replace existing pods with new ones.
+@derive(std.Json, Eq)
+pub struct DeploymentStrategy {
+    /// rollingUpdate config params.
+    @std.Json(omit_empty: true, rename: "rollingUpdate") pub rolling_update: Option<kube.apps.v1.RollingUpdateDeployment> = .None,
+    /// type of deployment.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// ReplicaSet ensures that a specified number of pod replicas are running at any given time.
+@derive(std.Json, Eq)
+pub struct ReplicaSet {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the specification of the desired behavior of the ReplicaSet.
+    pub spec: kube.apps.v1.ReplicaSetSpec,
+    /// status is the most recently observed status of the ReplicaSet.
+    @std.Json(omit_empty: true) pub status: Option<kube.apps.v1.ReplicaSetStatus> = .None,
+}
+
+impl kube.Object for ReplicaSet { fn metadata(x: ReplicaSet) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ReplicaSet {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "apps", version: "v1", kind: "ReplicaSet", plural: "replicasets", scope: .Namespaced }
+    }
+}
+
+/// ReplicaSetCondition describes the state of a replica set at a certain point.
+@derive(std.Json, Eq)
+pub struct ReplicaSetCondition {
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human readable string indicating details about the transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// status of the condition, one of True, False, Unknown.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// type of replica set condition.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// ReplicaSetSpec is the specification of a ReplicaSet.
+@derive(std.Json, Eq)
+pub struct ReplicaSetSpec {
+    /// selector is a label query over pods that should match the replica count.
+    pub selector: kube.meta.v1.LabelSelector,
+    /// minReadySeconds is the minimum number of seconds for which a newly created pod should be
+    /// ready without any of its container crashing, for it to be considered available.
+    @std.Json(omit_empty: true, rename: "minReadySeconds") pub min_ready_seconds: Option<i64> = .None,
+    /// replicas is the number of desired pods.
+    @std.Json(omit_empty: true) pub replicas: Option<i64> = .None,
+    /// template is the object that describes the pod that will be created if insufficient replicas
+    /// are detected.
+    @std.Json(omit_empty: true) pub template: Option<kube.core.v1.PodTemplateSpec> = .None,
+}
+
+/// ReplicaSetStatus represents the current status of a ReplicaSet.
+@derive(std.Json, Eq)
+pub struct ReplicaSetStatus {
+    /// replicas is the most recently observed number of non-terminating pods.
+    pub replicas: i64,
+    /// availableReplicas is the number of available non-terminating pods (ready for at least
+    /// minReadySeconds) for this ReplicaSet.
+    @std.Json(omit_empty: true, rename: "availableReplicas") pub available_replicas: Option<i64> = .None,
+    /// conditions lists the latest available observations of a ReplicaSet's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.apps.v1.ReplicaSetCondition> = [],
+    /// fullyLabeledReplicas is the number of non-terminating pods that have labels matching the
+    /// labels of the pod template of the ReplicaSet.
+    @std.Json(omit_empty: true, rename: "fullyLabeledReplicas") pub fully_labeled_replicas: Option<i64> = .None,
+    /// observedGeneration reflects the generation of the most recently observed ReplicaSet.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// readyReplicas is the number of non-terminating pods targeted by this ReplicaSet with a
+    /// Ready Condition.
+    @std.Json(omit_empty: true, rename: "readyReplicas") pub ready_replicas: Option<i64> = .None,
+    /// terminatingReplicas is the number of terminating pods for this ReplicaSet.
+    @std.Json(omit_empty: true, rename: "terminatingReplicas") pub terminating_replicas: Option<i64> = .None,
+}
+
+/// Spec to control the desired behavior of daemon set rolling update.
+@derive(std.Json, Eq)
+pub struct RollingUpdateDaemonSet {
+    /// maxSurge is the maximum number of nodes with an existing available DaemonSet pod that can
+    /// have an updated DaemonSet pod during an update.
+    @std.Json(omit_empty: true, rename: "maxSurge") pub max_surge: Option<kube.IntOrString> = .None,
+    /// maxUnavailable is the maximum number of DaemonSet pods that can be unavailable during the
+    /// update.
+    @std.Json(omit_empty: true, rename: "maxUnavailable") pub max_unavailable: Option<kube.IntOrString> = .None,
+}
+
+/// Spec to control the desired behavior of rolling update.
+@derive(std.Json, Eq)
+pub struct RollingUpdateDeployment {
+    /// maxSurge is the maximum number of pods that can be scheduled above the desired number of
+    /// pods.
+    @std.Json(omit_empty: true, rename: "maxSurge") pub max_surge: Option<kube.IntOrString> = .None,
+    /// maxUnavailable is the maximum number of pods that can be unavailable during the update.
+    @std.Json(omit_empty: true, rename: "maxUnavailable") pub max_unavailable: Option<kube.IntOrString> = .None,
+}
+
+/// RollingUpdateStatefulSetStrategy is used to communicate parameter for
+/// RollingUpdateStatefulSetStrategyType.
+@derive(std.Json, Eq)
+pub struct RollingUpdateStatefulSetStrategy {
+    /// maxUnavailable is the maximum number of pods that can be unavailable during the update.
+    @std.Json(omit_empty: true, rename: "maxUnavailable") pub max_unavailable: Option<kube.IntOrString> = .None,
+    /// partition indicates the ordinal at which the StatefulSet should be partitioned for updates.
+    @std.Json(omit_empty: true) pub partition: Option<i64> = .None,
+}
+
+/// StatefulSet represents a set of pods with consistent identities.
+@derive(std.Json, Eq)
+pub struct StatefulSet {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the desired identities of pods in this set.
+    pub spec: kube.apps.v1.StatefulSetSpec,
+    /// status is the current status of Pods in this StatefulSet.
+    @std.Json(omit_empty: true) pub status: Option<kube.apps.v1.StatefulSetStatus> = .None,
+}
+
+impl kube.Object for StatefulSet { fn metadata(x: StatefulSet) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for StatefulSet {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "apps", version: "v1", kind: "StatefulSet", plural: "statefulsets", scope: .Namespaced }
+    }
+}
+
+/// StatefulSetCondition describes the state of a statefulset at a certain point.
+@derive(std.Json, Eq)
+pub struct StatefulSetCondition {
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human readable string indicating details about the transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// status of the condition, one of True, False, Unknown.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// type of statefulset condition.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// StatefulSetOrdinals describes the policy used for replica ordinal assignment in this
+/// StatefulSet.
+@derive(std.Json, Eq)
+pub struct StatefulSetOrdinals {
+    /// start is the number representing the first replica's index.
+    @std.Json(omit_empty: true) pub start: Option<i64> = .None,
+}
+
+/// StatefulSetPersistentVolumeClaimRetentionPolicy describes the policy used for PVCs created
+/// from the StatefulSet VolumeClaimTemplates.
+@derive(std.Json, Eq)
+pub struct StatefulSetPersistentVolumeClaimRetentionPolicy {
+    /// whenDeleted specifies what happens to PVCs created from StatefulSet VolumeClaimTemplates
+    /// when the StatefulSet is deleted.
+    @std.Json(omit_empty: true, rename: "whenDeleted") pub when_deleted: Option<str> = .None,
+    /// whenScaled specifies what happens to PVCs created from StatefulSet VolumeClaimTemplates
+    /// when the StatefulSet is scaled down.
+    @std.Json(omit_empty: true, rename: "whenScaled") pub when_scaled: Option<str> = .None,
+}
+
+/// A StatefulSetSpec is the specification of a StatefulSet.
+@derive(std.Json, Eq)
+pub struct StatefulSetSpec {
+    /// selector is a label query over pods that should match the replica count.
+    pub selector: kube.meta.v1.LabelSelector,
+    /// template is the object that describes the pod that will be created if insufficient replicas
+    /// are detected.
+    pub template: kube.core.v1.PodTemplateSpec,
+    /// minReadySeconds is the minimum number of seconds for which a newly created pod should be
+    /// ready without any of its container crashing for it to be considered available.
+    @std.Json(omit_empty: true, rename: "minReadySeconds") pub min_ready_seconds: Option<i64> = .None,
+    /// ordinals controls the numbering of replica indices in a StatefulSet.
+    @std.Json(omit_empty: true) pub ordinals: Option<kube.apps.v1.StatefulSetOrdinals> = .None,
+    /// persistentVolumeClaimRetentionPolicy describes the lifecycle of persistent volume claims
+    /// created from volumeClaimTemplates.
+    @std.Json(omit_empty: true, rename: "persistentVolumeClaimRetentionPolicy") pub persistent_volume_claim_retention_policy: Option<kube.apps.v1.StatefulSetPersistentVolumeClaimRetentionPolicy> = .None,
+    /// podManagementPolicy controls how pods are created during initial scale up, when replacing
+    /// pods on nodes, or when scaling down.
+    @std.Json(omit_empty: true, rename: "podManagementPolicy") pub pod_management_policy: Option<str> = .None,
+    /// replicas is the desired number of replicas of the given Template.
+    @std.Json(omit_empty: true) pub replicas: Option<i64> = .None,
+    /// revisionHistoryLimit is the maximum number of revisions that will be maintained in the
+    /// StatefulSet's revision history.
+    @std.Json(omit_empty: true, rename: "revisionHistoryLimit") pub revision_history_limit: Option<i64> = .None,
+    /// serviceName is the name of the service that governs this StatefulSet.
+    @std.Json(omit_empty: true, rename: "serviceName") pub service_name: Option<str> = .None,
+    /// updateStrategy indicates the StatefulSetUpdateStrategy that will be employed to update Pods
+    /// in the StatefulSet when a revision is made to Template.
+    @std.Json(omit_empty: true, rename: "updateStrategy") pub update_strategy: Option<kube.apps.v1.StatefulSetUpdateStrategy> = .None,
+    /// volumeClaimTemplates is a list of claims that pods are allowed to reference.
+    @std.Json(omit_empty: true, rename: "volumeClaimTemplates") pub volume_claim_templates: Vec<kube.core.v1.PersistentVolumeClaim> = [],
+}
+
+/// StatefulSetStatus represents the current state of a StatefulSet.
+@derive(std.Json, Eq)
+pub struct StatefulSetStatus {
+    /// replicas is the number of Pods created by the StatefulSet controller.
+    pub replicas: i64,
+    /// availableReplicas is the number of available non-terminating pods (ready for at least
+    /// minReadySeconds) targeted by this StatefulSet.
+    @std.Json(omit_empty: true, rename: "availableReplicas") pub available_replicas: Option<i64> = .None,
+    /// collisionCount is the count of hash collisions for the StatefulSet.
+    @std.Json(omit_empty: true, rename: "collisionCount") pub collision_count: Option<i64> = .None,
+    /// conditions lists the latest available observations of a StatefulSet's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.apps.v1.StatefulSetCondition> = [],
+    /// currentReplicas is the number of Pods created by the StatefulSet controller from the
+    /// StatefulSet version indicated by currentRevision.
+    @std.Json(omit_empty: true, rename: "currentReplicas") pub current_replicas: Option<i64> = .None,
+    /// currentRevision, if not empty, indicates the version of the StatefulSet used to generate
+    /// Pods in the sequence [0,currentReplicas).
+    @std.Json(omit_empty: true, rename: "currentRevision") pub current_revision: Option<str> = .None,
+    /// observedGeneration is the most recent generation observed for this StatefulSet.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// readyReplicas is the number of pods created for this StatefulSet with a Ready Condition.
+    @std.Json(omit_empty: true, rename: "readyReplicas") pub ready_replicas: Option<i64> = .None,
+    /// updateRevision indicates the version of the StatefulSet used to generate Pods in the
+    /// sequence [replicas-updatedReplicas,replicas)
+    @std.Json(omit_empty: true, rename: "updateRevision") pub update_revision: Option<str> = .None,
+    /// updatedReplicas is the number of Pods created by the StatefulSet controller from the
+    /// StatefulSet version indicated by updateRevision.
+    @std.Json(omit_empty: true, rename: "updatedReplicas") pub updated_replicas: Option<i64> = .None,
+}
+
+/// StatefulSetUpdateStrategy indicates the strategy that the StatefulSet controller will use
+/// to perform updates.
+@derive(std.Json, Eq)
+pub struct StatefulSetUpdateStrategy {
+    /// rollingUpdate is used to communicate parameters when Type is
+    /// RollingUpdateStatefulSetStrategyType.
+    @std.Json(omit_empty: true, rename: "rollingUpdate") pub rolling_update: Option<kube.apps.v1.RollingUpdateStatefulSetStrategy> = .None,
+    /// type indicates the type of the StatefulSetUpdateStrategy.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}

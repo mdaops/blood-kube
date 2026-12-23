@@ -1,0 +1,151 @@
+/// Reads Kubernetes' `swagger.json`.
+namespace kube_gen
+
+/// Types the `kube` package writes by hand.
+priv const BUILT_IN: [(str, str); 6] = [
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta", "kube.ObjectMeta"),
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.OwnerReference", "kube.OwnerReference"),
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta", "kube.ListMeta"),
+    ("io.k8s.apimachinery.pkg.util.intstr.IntOrString", "kube.IntOrString"),
+    ("io.k8s.apimachinery.pkg.api.resource.Quantity", "str"),
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.Time", "str"),
+]
+
+/// `io.k8s.api.apps.v1.Deployment` as `("apps.v1", "Deployment")`.
+priv fn split_name(full: str) -> (str, str) {
+    let parts = full.split(".")
+    let n = parts.len()
+    if n < 3 { return ("", full.clone()) }
+    ("${parts[n - 3]}.${parts[n - 2]}", parts[n - 1].clone())
+}
+
+/// The definitions that `wanted` names, such as `apps/v1/Deployment`, and all they need.
+pub fn from_openapi(doc: std.json.Value, wanted: Vec<str>) -> Vec<Def> fails { Problem } {
+    let .Some(all) = get(doc, "definitions") else { fail Problem { detail: "no definitions: is this swagger.json?" } }
+    let names = keys(all)
+    let todo: Vec<str> = []
+    for want in wanted {
+        let parts = want.split("/")
+        let core = parts.len() == 2
+        let tail = if core { "core.${parts[0]}.${parts[1]}" } else if parts.len() == 3 { "${parts[0].split(".")[0]}.${parts[1]}.${parts[2]}" } else { "" }
+        let found = for name in names { if !tail.is_empty() && name.ends_with(".$tail") { break name.clone() } } else { "" }
+        if found.is_empty() { fail Problem { detail: "no type $want: write it as apps/v1/Deployment, or v1/Pod" } }
+        todo.push(found)
+    }
+    let places = places_of(doc)
+    let done: Set<str> = Set.new()
+    let out: Vec<Def> = []
+    while !todo.is_empty() {
+        let full = todo.pop() ?? ""
+        if !done.insert(full.clone()) { continue }
+        let .Some(s) = get(all, full) else { continue }
+        for r in refs_in(s) { if is_struct(all, r) { todo.push(r.clone()) } }
+        out.push(def_of(all, full, s, places))
+    }
+    out
+}
+
+priv fn built_in(full: str) -> Option<str> {
+    for i in 0..BUILT_IN.len() { if BUILT_IN[i].0 == full { return .Some(BUILT_IN[i].1.clone()) } }
+    if full.ends_with(".meta.v1.MicroTime") { return .Some("str") }
+    .None
+}
+
+priv fn is_struct(all: std.json.Value, full: str) -> bool {
+    if built_in(full).is_some() { return false }
+    let .Some(s) = get(all, full) else { return false }
+    get(s, "properties").is_some()
+}
+
+priv fn ref_name(s: std.json.Value) -> str { text(s, "$$ref").replace("#/definitions/", "") }
+
+/// Every definition a schema's fields mention.
+priv fn refs_in(s: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(props) = get(s, "properties") else { return out }
+    for key in keys(props) {
+        // Lists and maps can nest.
+        let at = get(props, key) ?? .Null
+        while true {
+            let r = ref_name(at)
+            if !r.is_empty() { out.push(r) }
+            at = get(at, "items") ?? get(at, "additionalProperties") ?? .Null
+            if !at.is_object() { break }
+        }
+    }
+    out
+}
+
+/// Whether following references from `from` leads back to `target`.
+priv fn reaches(all: std.json.Value, from: str, target: str) -> bool {
+    let seen: Set<str> = Set.new()
+    let todo: Vec<str> = [from.clone()]
+    while !todo.is_empty() {
+        let at = todo.pop() ?? ""
+        if at == target { return true }
+        if !seen.insert(at.clone()) { continue }
+        for r in refs_in(get(all, at) ?? .Null) { todo.push(r.clone()) }
+    }
+    false
+}
+
+priv fn def_of(all: std.json.Value, full: str, s: std.json.Value, places: Map<str, Place>) -> Def {
+    let name = split_name(full)
+    let required = strings(get(s, "required"))
+    let place = places.lookup(full)
+    let fields: Vec<Field> = []
+    let props = get(s, "properties") ?? .Null
+    for key in keys(props) {
+        // The client adds these to objects with a URL.
+        if place.is_some() && (key == "apiVersion" || key == "kind") { continue }
+        let p = get(props, key) ?? .Null
+        let shape = shape_of(p)
+        let ty = type_name(all, full, if shape == .One { p } else { inner(p) })
+        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key) || (place.is_some() && key == "metadata"), doc: text(p, "description") })
+    }
+    Def { module: name.0.clone(), name: name.1.clone(), doc: text(s, "description"), fields, resource: place }
+}
+
+priv fn shape_of(p: std.json.Value) -> Shape {
+    if text(p, "type") == "array" { .List } else if (get(p, "additionalProperties") ?? .Null).is_object() { .Map } else { .One }
+}
+
+priv fn inner(p: std.json.Value) -> std.json.Value { get(p, "items") ?? get(p, "additionalProperties") ?? .Null }
+
+priv fn type_name(all: std.json.Value, owner: str, p: std.json.Value) -> str {
+    let r = ref_name(p)
+    if !r.is_empty() {
+        if built_in(r) is .Some(ty) { return ty.clone() }
+        // Anything goes in these, and Blood's derived JSON can't follow a type into itself.
+        if !is_struct(all, r) || reaches(all, r, owner) { return "kube.Json" }
+        let name = split_name(r)
+        return "${name.0}.${name.1}"
+    }
+    match shape_of(p) {
+        .List => "Vec<${type_name(all, owner, inner(p))}>",
+        .Map => "Map<str, ${type_name(all, owner, inner(p))}>",
+        .One => scalar(p) ?? "kube.Json",
+    }
+}
+
+/// Where each type lives, by definition name, from the paths that list it.
+priv fn places_of(doc: std.json.Value) -> Map<str, Place> {
+    let out: Map<str, Place> = Map.new()
+    let paths = get(doc, "paths") ?? .Null
+    for path in keys(paths) {
+        let p = get(paths, path) ?? .Null
+        // Create says what one object looks like. List only says what a list does.
+        let post = get(p, "post") ?? .Null
+        let gvk = get(post, "x-kubernetes-group-version-kind") ?? .Null
+        if !gvk.is_object() || path.contains("/{name}") { continue }
+        let made = get(get(get(post, "responses") ?? .Null, "201") ?? .Null, "schema") ?? .Null
+        let full = ref_name(made)
+        if full.is_empty() { continue }
+        let parts = path.split("/")
+        out.insert(full, Place {
+            group: text(gvk, "group"), version: text(gvk, "version"),
+            plural: parts[parts.len() - 1].clone(), namespaced: path.contains("/namespaces/{namespace}/"),
+        })
+    }
+    out
+}

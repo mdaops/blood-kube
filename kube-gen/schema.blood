@@ -1,0 +1,72 @@
+/// What to write, whichever description it came from.
+namespace kube_gen
+
+pub struct Def {
+    /// Such as `apps.v1`.
+    pub module: str,
+    pub name: str,
+    pub doc: str,
+    pub fields: Vec<Field>,
+    /// Set for types with a URL of their own.
+    pub resource: Option<Place>,
+}
+
+pub struct Place { pub group: str, pub version: str, pub plural: str, pub namespaced: bool }
+
+@derive(Copy, Eq)
+pub enum Shape { One, List, Map }
+
+pub struct Field {
+    /// As Kubernetes spells it.
+    pub json: str,
+    /// The Blood type, without `Option`.
+    pub ty: str,
+    pub shape: Shape,
+    pub required: bool,
+    pub doc: str,
+}
+
+/// Why nothing was written.
+pub struct Problem { pub detail: str }
+
+priv fn get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn flag(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+priv fn keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+priv fn list(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
+}
+
+priv fn strings(v: Option<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Some(x) { for item in list(x) { out.push(item.as_str() ?? "") } }
+    out
+}
+
+/// A type that isn't an object of its own, or `.None` for one that is.
+priv fn scalar(s: std.json.Value) -> Option<str> {
+    if flag(s, "x-kubernetes-int-or-string") || text(s, "format") == "int-or-string" { return .Some("kube.IntOrString") }
+    match text(s, "type") {
+        "string" => .Some("str"),
+        "integer" => .Some("i64"),
+        "number" => .Some("f64"),
+        "boolean" => .Some("bool"),
+        _ => .None,
+    }
+}

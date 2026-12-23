@@ -13,6 +13,27 @@ let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
 Any type works: derive `std.Json` and add two short `impl`s, as in `demo/site.blood`. For types known only at run time,
 `kube.Api.dynamic` keeps the raw JSON.
 
+## Types
+
+`kube/generated` holds the 29 kinds listed in `kube/types.txt` and everything inside them, 317 types in all. They are
+tested against the filled-in samples Kubernetes uses for its own.
+
+Generate more, for your cluster's version or from any CRD:
+
+```sh
+blood build kube_gen.main -o ./kube-gen
+kubectl get --raw /openapi/v2 > swagger.json
+./kube-gen --out mytypes --namespace my --openapi swagger.json storage/v1/VolumeAttachment
+kubectl get crd certificates.cert-manager.io -o yaml > certificates.yaml
+./kube-gen --out mytypes --namespace my --crd certificates.yaml
+```
+
+- `podIP` becomes `pod_ip`, and a name that is a Blood keyword gets an underscore: `type_`.
+- Optional fields are `Option`, except that an absent list or map is an empty one.
+- A quantity such as `500m` and a time are text. Fields that can hold anything, or that contain themselves, are
+  `kube.Json`.
+- Generate everything that shares types in one run, because each run is separate.
+
 | Go | Here |
 |---|---|
 | `Get`, `List`, `Create`, `Update`, `Delete` | `get`, `list`, `create`, `replace`, `delete` |
@@ -106,6 +127,7 @@ sh demo/e2e.sh
 - Blood's TLS is unaudited pre-alpha code, so use test clusters only. It speaks TLS 1.3 and nothing older.
 - No client certificates, so a kubeconfig that uses them (kind's, for example) still needs `kubectl proxy`.
 - `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
+- Nothing writes a CRD from a Blood type yet, so `Site` is still described twice.
 - One connection per call, with no pooling, and no automatic retries.
 - One worker per controller, and no metrics or health endpoints yet.
 - An operator told to stop doesn't release its lease, so another copy takes over after about 15 seconds.

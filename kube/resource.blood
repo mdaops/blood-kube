@@ -52,8 +52,37 @@ pub fn Dynamic.value(d: Dynamic) -> std.json.Value fails { Error } {
     decode<std.json.Value>(d.json)?
 }
 
+/// Kubernetes sometimes sends `null` for an empty list or map, and Go reads the two alike. Blood
+/// doesn't, so text that fails to decode gets a second try without its nulls.
 priv fn decode<T: std.Json>(text: str) -> T fails { Error } {
-    try { std.json.decode<T>(text)? } catch { bad => fail Error.Decode { detail: bad.format() } }
+    try { std.json.decode<T>(text)? } catch {
+        bad => {
+            if !text.contains("null") { fail Error.Decode { detail: bad.format() } }
+            let v = std.json.decode<std.json.Value>(text) ?? std.json.Value.Null
+            try { std.json.decode<T>(without_nulls(v).encode())? } catch { _ => fail Error.Decode { detail: bad.format() } }
+        },
+    }
+}
+
+priv fn without_nulls(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let names: buf<str> = std.buf.new()
+            let kept: buf<std.json.Value> = std.buf.new()
+            for i in 0..keys.len() {
+                if values.get(i).is_null() { continue }
+                names.push(keys.get(i).clone())
+                kept.push(without_nulls(values.get(i)))
+            }
+            .Object { keys: names, values: kept }
+        },
+        .List { items } => {
+            let kept: buf<std.json.Value> = std.buf.new()
+            for i in 0..items.len() { kept.push(without_nulls(items.get(i))) }
+            .List(kept)
+        },
+        _ => v.clone(),
+    }
 }
 
 @derive(std.Json)

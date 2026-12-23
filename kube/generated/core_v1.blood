@@ -1,0 +1,3254 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.core.v1
+
+/// Represents a Persistent Disk resource in AWS.
+@derive(std.Json, Eq)
+pub struct AWSElasticBlockStoreVolumeSource {
+    /// volumeID is unique ID of the persistent disk resource in AWS (Amazon EBS volume).
+    @std.Json(rename: "volumeID") pub volume_id: str,
+    /// fsType is the filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// partition is the partition in the volume that you want to mount.
+    @std.Json(omit_empty: true) pub partition: Option<i64> = .None,
+    /// readOnly value true will force the readOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// Affinity is a group of affinity scheduling rules.
+@derive(std.Json, Eq)
+pub struct Affinity {
+    /// nodeAffinity describes node affinity scheduling rules for the pod.
+    @std.Json(omit_empty: true, rename: "nodeAffinity") pub node_affinity: Option<kube.core.v1.NodeAffinity> = .None,
+    /// podAffinity describes pod affinity scheduling rules (e.g. co-locate this pod in the same
+    /// node, zone, etc.
+    @std.Json(omit_empty: true, rename: "podAffinity") pub pod_affinity: Option<kube.core.v1.PodAffinity> = .None,
+    /// podAntiAffinity describes pod anti-affinity scheduling rules (e.g. avoid putting this pod
+    /// in the same node, zone, etc.
+    @std.Json(omit_empty: true, rename: "podAntiAffinity") pub pod_anti_affinity: Option<kube.core.v1.PodAntiAffinity> = .None,
+}
+
+/// AppArmorProfile defines a pod or container's AppArmor settings.
+@derive(std.Json, Eq)
+pub struct AppArmorProfile {
+    /// type indicates which kind of AppArmor profile will be applied.
+    @std.Json(rename: "type") pub type_: str,
+    /// localhostProfile indicates a profile loaded on the node that should be used.
+    @std.Json(omit_empty: true, rename: "localhostProfile") pub localhost_profile: Option<str> = .None,
+}
+
+/// AttachedVolume describes a volume attached to a node
+@derive(std.Json, Eq)
+pub struct AttachedVolume {
+    /// devicePath represents the path where the attached volume is available on the node.
+    @std.Json(rename: "devicePath") pub device_path: str,
+    /// name of the attached volume
+    pub name: str,
+}
+
+/// AzureDisk represents an Azure Data Disk mount on the host and bind mount to the pod.
+@derive(std.Json, Eq)
+pub struct AzureDiskVolumeSource {
+    /// diskName is the Name of the data disk in the blob storage
+    @std.Json(rename: "diskName") pub disk_name: str,
+    /// diskURI is the URI of data disk in the blob storage
+    @std.Json(rename: "diskURI") pub disk_uri: str,
+    /// cachingMode is the Host Caching mode: None, Read Only, Read Write.
+    @std.Json(omit_empty: true, rename: "cachingMode") pub caching_mode: Option<str> = .None,
+    /// fsType is Filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// kind expected values are Shared: multiple blob disks per storage account Dedicated: single
+    /// blob disk per storage account Managed: azure managed data disk (only in managed
+    /// availability set).
+    @std.Json(omit_empty: true) pub kind: Option<str> = .None,
+    /// readOnly Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// AzureFile represents an Azure File Service mount on the host and bind mount to the pod.
+@derive(std.Json, Eq)
+pub struct AzureFilePersistentVolumeSource {
+    /// secretName is the name of secret that contains Azure Storage Account Name and Key
+    @std.Json(rename: "secretName") pub secret_name: str,
+    /// shareName is the azure Share Name
+    @std.Json(rename: "shareName") pub share_name: str,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretNamespace is the namespace of the secret that contains Azure Storage Account Name and
+    /// Key default is the same as the Pod
+    @std.Json(omit_empty: true, rename: "secretNamespace") pub secret_namespace: Option<str> = .None,
+}
+
+/// AzureFile represents an Azure File Service mount on the host and bind mount to the pod.
+@derive(std.Json, Eq)
+pub struct AzureFileVolumeSource {
+    /// secretName is the name of secret that contains Azure Storage Account Name and Key
+    @std.Json(rename: "secretName") pub secret_name: str,
+    /// shareName is the azure share Name
+    @std.Json(rename: "shareName") pub share_name: str,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// Represents storage that is managed by an external CSI volume driver
+@derive(std.Json, Eq)
+pub struct CSIPersistentVolumeSource {
+    /// driver is the name of the driver to use for this volume.
+    pub driver: str,
+    /// volumeHandle is the unique volume name returned by the CSI volume plugin’s CreateVolume
+    /// to refer to the volume on all subsequent calls.
+    @std.Json(rename: "volumeHandle") pub volume_handle: str,
+    /// controllerExpandSecretRef is a reference to the secret object containing sensitive
+    /// information to pass to the CSI driver to complete the CSI ControllerExpandVolume call.
+    @std.Json(omit_empty: true, rename: "controllerExpandSecretRef") pub controller_expand_secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// controllerPublishSecretRef is a reference to the secret object containing sensitive
+    /// information to pass to the CSI driver to complete the CSI ControllerPublishVolume and
+    /// ControllerUnpublishVolume calls.
+    @std.Json(omit_empty: true, rename: "controllerPublishSecretRef") pub controller_publish_secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// fsType to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// nodeExpandSecretRef is a reference to the secret object containing sensitive information to
+    /// pass to the CSI driver to complete the CSI NodeExpandVolume call.
+    @std.Json(omit_empty: true, rename: "nodeExpandSecretRef") pub node_expand_secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// nodePublishSecretRef is a reference to the secret object containing sensitive information
+    /// to pass to the CSI driver to complete the CSI NodePublishVolume and NodeUnpublishVolume
+    /// calls.
+    @std.Json(omit_empty: true, rename: "nodePublishSecretRef") pub node_publish_secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// nodeStageSecretRef is a reference to the secret object containing sensitive information to
+    /// pass to the CSI driver to complete the CSI NodeStageVolume and NodeStageVolume and
+    /// NodeUnstageVolume calls.
+    @std.Json(omit_empty: true, rename: "nodeStageSecretRef") pub node_stage_secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// readOnly value to pass to ControllerPublishVolumeRequest.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// volumeAttributes of the volume to publish.
+    @std.Json(omit_empty: true, rename: "volumeAttributes") pub volume_attributes: Map<str, str> = Map.new(),
+}
+
+/// Represents a source location of a volume to mount, managed by an external CSI driver
+@derive(std.Json, Eq)
+pub struct CSIVolumeSource {
+    /// driver is the name of the CSI driver that handles this volume.
+    pub driver: str,
+    /// fsType to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// nodePublishSecretRef is a reference to the secret object containing sensitive information
+    /// to pass to the CSI driver to complete the CSI NodePublishVolume and NodeUnpublishVolume
+    /// calls.
+    @std.Json(omit_empty: true, rename: "nodePublishSecretRef") pub node_publish_secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+    /// readOnly specifies a read-only configuration for the volume.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// volumeAttributes stores driver-specific properties that are passed to the CSI driver.
+    @std.Json(omit_empty: true, rename: "volumeAttributes") pub volume_attributes: Map<str, str> = Map.new(),
+}
+
+/// Adds and removes POSIX capabilities from running containers.
+@derive(std.Json, Eq)
+pub struct Capabilities {
+    /// add lists the capabilities to add to the container.
+    @std.Json(omit_empty: true) pub add: Vec<str> = [],
+    /// drop lists the capabilities to remove from the container.
+    @std.Json(omit_empty: true) pub drop: Vec<str> = [],
+}
+
+/// Represents a Ceph Filesystem mount that lasts the lifetime of a pod Cephfs volumes do not
+/// support ownership management or SELinux relabeling.
+@derive(std.Json, Eq)
+pub struct CephFSPersistentVolumeSource {
+    /// monitors is Required: Monitors is a collection of Ceph monitors More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    pub monitors: Vec<str> = [],
+    /// path is Optional: Used as the mounted root, rather than the full Ceph tree, default is /
+    @std.Json(omit_empty: true) pub path: Option<str> = .None,
+    /// readOnly is Optional: Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretFile is Optional: SecretFile is the path to key ring for User, default is
+    /// /etc/ceph/user.secret More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    @std.Json(omit_empty: true, rename: "secretFile") pub secret_file: Option<str> = .None,
+    /// secretRef is Optional: SecretRef is reference to the authentication secret for User,
+    /// default is empty.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// user is Optional: User is the rados user name, default is admin More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// Represents a Ceph Filesystem mount that lasts the lifetime of a pod Cephfs volumes do not
+/// support ownership management or SELinux relabeling.
+@derive(std.Json, Eq)
+pub struct CephFSVolumeSource {
+    /// monitors is Required: Monitors is a collection of Ceph monitors More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    pub monitors: Vec<str> = [],
+    /// path is Optional: Used as the mounted root, rather than the full Ceph tree, default is /
+    @std.Json(omit_empty: true) pub path: Option<str> = .None,
+    /// readOnly is Optional: Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretFile is Optional: SecretFile is the path to key ring for User, default is
+    /// /etc/ceph/user.secret More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    @std.Json(omit_empty: true, rename: "secretFile") pub secret_file: Option<str> = .None,
+    /// secretRef is Optional: SecretRef is reference to the authentication secret for User,
+    /// default is empty.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+    /// user is optional: User is the rados user name, default is admin More info:
+    /// https://examples.k8s.io/volumes/cephfs/README.md#how-to-use-it
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// CgroupOptions defines options for cgroup filesystem access.
+@derive(std.Json, Eq)
+pub struct CgroupOptions {
+    /// mountMode controls how the cgroup filesystem is mounted in the container.
+    @std.Json(omit_empty: true, rename: "mountMode") pub mount_mode: Option<str> = .None,
+}
+
+/// Represents a cinder volume resource in Openstack.
+@derive(std.Json, Eq)
+pub struct CinderPersistentVolumeSource {
+    /// volumeID used to identify the volume in cinder.
+    @std.Json(rename: "volumeID") pub volume_id: str,
+    /// fsType Filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// readOnly is Optional: Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is Optional: points to a secret object containing parameters used to connect to
+    /// OpenStack.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+}
+
+/// Represents a cinder volume resource in Openstack.
+@derive(std.Json, Eq)
+pub struct CinderVolumeSource {
+    /// volumeID used to identify the volume in cinder.
+    @std.Json(rename: "volumeID") pub volume_id: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is optional: points to a secret object containing parameters used to connect to
+    /// OpenStack.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+}
+
+/// ClientIPConfig represents the configurations of Client IP based session affinity.
+@derive(std.Json, Eq)
+pub struct ClientIPConfig {
+    /// timeoutSeconds specifies the seconds of ClientIP type session sticky time.
+    @std.Json(omit_empty: true, rename: "timeoutSeconds") pub timeout_seconds: Option<i64> = .None,
+}
+
+/// ClusterTrustBundleProjection describes how to select a set of ClusterTrustBundle objects
+/// and project their contents into the pod filesystem.
+@derive(std.Json, Eq)
+pub struct ClusterTrustBundleProjection {
+    /// path is the relative path from the volume root to write the bundle.
+    pub path: str,
+    /// labelSelector selects all ClusterTrustBundles that match this label selector.
+    @std.Json(omit_empty: true, rename: "labelSelector") pub label_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// name selects a single ClusterTrustBundle by object name.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional indicates that if true, don't block pod startup if the referenced
+    /// ClusterTrustBundle(s) aren't available.
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+    /// signerName selects all ClusterTrustBundles that match this signer name.
+    @std.Json(omit_empty: true, rename: "signerName") pub signer_name: Option<str> = .None,
+    /// user is Optional: The owner UID of the created file.
+    @std.Json(omit_empty: true) pub user: Option<i64> = .None,
+}
+
+/// ConfigMap holds configuration data for pods to consume.
+@derive(std.Json, Eq)
+pub struct ConfigMap {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// binaryData contains the binary data.
+    @std.Json(omit_empty: true, rename: "binaryData") pub binary_data: Map<str, str> = Map.new(),
+    /// data contains the configuration data.
+    @std.Json(omit_empty: true) pub data: Map<str, str> = Map.new(),
+    /// immutable if set to true, ensures that data stored in the ConfigMap cannot be updated (only
+    /// object metadata can be modified).
+    @std.Json(omit_empty: true) pub immutable: Option<bool> = .None,
+}
+
+impl kube.Object for ConfigMap { fn metadata(x: ConfigMap) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ConfigMap {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "ConfigMap", plural: "configmaps", scope: .Namespaced }
+    }
+}
+
+/// ConfigMapEnvSource selects a ConfigMap to populate the environment variables with.
+@derive(std.Json, Eq)
+pub struct ConfigMapEnvSource {
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specifies whether the ConfigMap must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// Selects a key from a ConfigMap.
+@derive(std.Json, Eq)
+pub struct ConfigMapKeySelector {
+    /// key is the key to select from the ConfigMap's Data field.
+    pub key: str,
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specifies whether the ConfigMap or its key must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// ConfigMapNodeConfigSource contains the information to reference a ConfigMap as a config
+/// source for the Node.
+@derive(std.Json, Eq)
+pub struct ConfigMapNodeConfigSource {
+    /// kubeletConfigKey declares which key of the referenced ConfigMap corresponds to the
+    /// KubeletConfiguration structure This field is required in all cases.
+    @std.Json(rename: "kubeletConfigKey") pub kubelet_config_key: str,
+    /// name is the metadata.name of the referenced ConfigMap.
+    pub name: str,
+    /// namespace is the metadata.namespace of the referenced ConfigMap.
+    @std.Json(rename: "namespace") pub namespace_: str,
+    /// resourceVersion is the metadata.ResourceVersion of the referenced ConfigMap.
+    @std.Json(omit_empty: true, rename: "resourceVersion") pub resource_version: Option<str> = .None,
+    /// uid is the metadata.UID of the referenced ConfigMap.
+    @std.Json(omit_empty: true) pub uid: Option<str> = .None,
+}
+
+/// Adapts a ConfigMap into a projected volume.
+@derive(std.Json, Eq)
+pub struct ConfigMapProjection {
+    /// items if unspecified, each key-value pair in the Data field of the referenced ConfigMap
+    /// will be projected into the volume as a file whose name is the key and content is the value.
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.KeyToPath> = [],
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specify whether the ConfigMap or its keys must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// Adapts a ConfigMap into a volume.
+@derive(std.Json, Eq)
+pub struct ConfigMapVolumeSource {
+    /// defaultMode is optional: mode bits used to set permissions on created files by default.
+    @std.Json(omit_empty: true, rename: "defaultMode") pub default_mode: Option<i64> = .None,
+    /// defaultUser is Optional: The owner UID of the created files by default.
+    @std.Json(omit_empty: true, rename: "defaultUser") pub default_user: Option<i64> = .None,
+    /// items if unspecified, each key-value pair in the Data field of the referenced ConfigMap
+    /// will be projected into the volume as a file whose name is the key and content is the value.
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.KeyToPath> = [],
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specify whether the ConfigMap or its keys must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// A single application container that you want to run within a pod.
+@derive(std.Json, Eq)
+pub struct Container {
+    /// name of the container specified as a DNS_LABEL.
+    pub name: str,
+    /// args are the arguments to the entrypoint.
+    @std.Json(omit_empty: true) pub args: Vec<str> = [],
+    /// command is the entrypoint array.
+    @std.Json(omit_empty: true) pub command: Vec<str> = [],
+    /// env is the list of environment variables to set in the container.
+    @std.Json(omit_empty: true) pub env: Vec<kube.core.v1.EnvVar> = [],
+    /// envFrom is the list of sources to populate environment variables in the container.
+    @std.Json(omit_empty: true, rename: "envFrom") pub env_from: Vec<kube.core.v1.EnvFromSource> = [],
+    /// hostCgroupNamespace specifies whether the container uses the host's cgroup namespace.
+    @std.Json(omit_empty: true, rename: "hostCgroupNamespace") pub host_cgroup_namespace: Option<bool> = .None,
+    /// image is the container image name.
+    @std.Json(omit_empty: true) pub image: Option<str> = .None,
+    /// imagePullPolicy is the image pull policy.
+    @std.Json(omit_empty: true, rename: "imagePullPolicy") pub image_pull_policy: Option<str> = .None,
+    /// lifecycle are the actions that the management system should take in response to container
+    /// lifecycle events.
+    @std.Json(omit_empty: true) pub lifecycle: Option<kube.core.v1.Lifecycle> = .None,
+    /// livenessProbe is the periodic probe of container liveness.
+    @std.Json(omit_empty: true, rename: "livenessProbe") pub liveness_probe: Option<kube.core.v1.Probe> = .None,
+    /// ports is the list of ports to expose from the container.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.core.v1.ContainerPort> = [],
+    /// readinessProbe is the periodic probe of container service readiness.
+    @std.Json(omit_empty: true, rename: "readinessProbe") pub readiness_probe: Option<kube.core.v1.Probe> = .None,
+    /// resizePolicy is the resize policy for the container.
+    @std.Json(omit_empty: true, rename: "resizePolicy") pub resize_policy: Vec<kube.core.v1.ContainerResizePolicy> = [],
+    /// resources is the compute Resources required by this container.
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.ResourceRequirements> = .None,
+    /// restartPolicy defines the restart behavior of individual containers in a pod.
+    @std.Json(omit_empty: true, rename: "restartPolicy") pub restart_policy: Option<str> = .None,
+    /// restartPolicyRules represents a list of rules to be checked to determine if the container
+    /// should be restarted on exit.
+    @std.Json(omit_empty: true, rename: "restartPolicyRules") pub restart_policy_rules: Vec<kube.core.v1.ContainerRestartRule> = [],
+    /// securityContext defines the security options the container should be run with.
+    @std.Json(omit_empty: true, rename: "securityContext") pub security_context: Option<kube.core.v1.SecurityContext> = .None,
+    /// startupProbe indicates that the Pod has successfully initialized.
+    @std.Json(omit_empty: true, rename: "startupProbe") pub startup_probe: Option<kube.core.v1.Probe> = .None,
+    /// stdin indicates whether this container should allocate a buffer for stdin in the container
+    /// runtime.
+    @std.Json(omit_empty: true) pub stdin: Option<bool> = .None,
+    /// stdinOnce indicates whether the container runtime should close the stdin channel after it
+    /// has been opened by a single attach.
+    @std.Json(omit_empty: true, rename: "stdinOnce") pub stdin_once: Option<bool> = .None,
+    /// terminationMessagePath is the optional path at which the file to which the container's
+    /// termination message will be written is mounted into the container's filesystem.
+    @std.Json(omit_empty: true, rename: "terminationMessagePath") pub termination_message_path: Option<str> = .None,
+    /// terminationMessagePolicy indicates how the termination message should be populated.
+    @std.Json(omit_empty: true, rename: "terminationMessagePolicy") pub termination_message_policy: Option<str> = .None,
+    /// tty indicates whether this container should allocate a TTY for itself, also requires
+    /// 'stdin' to be true.
+    @std.Json(omit_empty: true) pub tty: Option<bool> = .None,
+    /// volumeDevices is the list of block devices to be used by the container.
+    @std.Json(omit_empty: true, rename: "volumeDevices") pub volume_devices: Vec<kube.core.v1.VolumeDevice> = [],
+    /// volumeMounts are the pod volumes to mount into the container's filesystem.
+    @std.Json(omit_empty: true, rename: "volumeMounts") pub volume_mounts: Vec<kube.core.v1.VolumeMount> = [],
+    /// workingDir is the Container's working directory.
+    @std.Json(omit_empty: true, rename: "workingDir") pub working_dir: Option<str> = .None,
+}
+
+/// ContainerExtendedResourceRequest has the mapping of container name, extended resource name
+/// to the device request name.
+@derive(std.Json, Eq)
+pub struct ContainerExtendedResourceRequest {
+    /// containerName is the name of the container requesting resources.
+    @std.Json(rename: "containerName") pub container_name: str,
+    /// requestName is the name of the request in the special ResourceClaim which corresponds to
+    /// the extended resource.
+    @std.Json(rename: "requestName") pub request_name: str,
+    /// resourceName is the name of the extended resource in that container which gets backed by
+    /// DRA.
+    @std.Json(rename: "resourceName") pub resource_name: str,
+}
+
+/// Describe a container image
+@derive(std.Json, Eq)
+pub struct ContainerImage {
+    /// names by which this image is known.
+    @std.Json(omit_empty: true) pub names: Vec<str> = [],
+    /// sizeBytes is the size of the image in bytes.
+    @std.Json(omit_empty: true, rename: "sizeBytes") pub size_bytes: Option<i64> = .None,
+}
+
+/// ContainerPort represents a network port in a single container.
+@derive(std.Json, Eq)
+pub struct ContainerPort {
+    /// containerPort is the number of port to expose on the pod's IP address.
+    @std.Json(rename: "containerPort") pub container_port: i64,
+    /// hostIP is the host IP to bind the external port to.
+    @std.Json(omit_empty: true, rename: "hostIP") pub host_ip: Option<str> = .None,
+    /// hostPort is the number of port to expose on the host.
+    @std.Json(omit_empty: true, rename: "hostPort") pub host_port: Option<i64> = .None,
+    /// name is the name of the port.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// protocol is the protocol for port.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+}
+
+/// ContainerResizePolicy represents resource resize policy for the container.
+@derive(std.Json, Eq)
+pub struct ContainerResizePolicy {
+    /// resourceName is the name of the resource to which this resource resize policy applies.
+    @std.Json(rename: "resourceName") pub resource_name: str,
+    /// restartPolicy is the restart policy to apply when specified resource is resized.
+    @std.Json(rename: "restartPolicy") pub restart_policy: str,
+}
+
+/// ContainerRestartRule describes how a container exit is handled.
+@derive(std.Json, Eq)
+pub struct ContainerRestartRule {
+    /// action specifies the action taken on a container exit if the requirements are satisfied.
+    pub action: str,
+    /// exitCodes represents the exit codes to check on container exits.
+    @std.Json(omit_empty: true, rename: "exitCodes") pub exit_codes: Option<kube.core.v1.ContainerRestartRuleOnExitCodes> = .None,
+}
+
+/// ContainerRestartRuleOnExitCodes describes the condition for handling an exited container
+/// based on its exit codes.
+@derive(std.Json, Eq)
+pub struct ContainerRestartRuleOnExitCodes {
+    /// operator represents the relationship between the container exit code(s) and the specified
+    /// values.
+    pub operator: str,
+    /// values specifies the set of values to check for container exit codes.
+    @std.Json(omit_empty: true) pub values: Vec<i64> = [],
+}
+
+/// ContainerState holds a possible state of container.
+@derive(std.Json, Eq)
+pub struct ContainerState {
+    /// running is details about a running container
+    @std.Json(omit_empty: true) pub running: Option<kube.core.v1.ContainerStateRunning> = .None,
+    /// terminated is details about a terminated container
+    @std.Json(omit_empty: true) pub terminated: Option<kube.core.v1.ContainerStateTerminated> = .None,
+    /// waiting is details about a waiting container
+    @std.Json(omit_empty: true) pub waiting: Option<kube.core.v1.ContainerStateWaiting> = .None,
+}
+
+/// ContainerStateRunning is a running state of a container.
+@derive(std.Json, Eq)
+pub struct ContainerStateRunning {
+    /// startedAt is the time at which the container was last (re-)started
+    @std.Json(omit_empty: true, rename: "startedAt") pub started_at: Option<str> = .None,
+}
+
+/// ContainerStateTerminated is a terminated state of a container.
+@derive(std.Json, Eq)
+pub struct ContainerStateTerminated {
+    /// exitCode is the exit status from the last termination of the container
+    @std.Json(rename: "exitCode") pub exit_code: i64,
+    /// containerID is the container's ID in the format '<type>://<container_id>'
+    @std.Json(omit_empty: true, rename: "containerID") pub container_id: Option<str> = .None,
+    /// finishedAt is the time at which the container last terminated
+    @std.Json(omit_empty: true, rename: "finishedAt") pub finished_at: Option<str> = .None,
+    /// message regarding the last termination of the container
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason from the last termination of the container
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// signal from the last termination of the container
+    @std.Json(omit_empty: true) pub signal: Option<i64> = .None,
+    /// startedAt is the time at which previous execution of the container started
+    @std.Json(omit_empty: true, rename: "startedAt") pub started_at: Option<str> = .None,
+}
+
+/// ContainerStateWaiting is a waiting state of a container.
+@derive(std.Json, Eq)
+pub struct ContainerStateWaiting {
+    /// message regarding why the container is not yet running.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason the container is not yet running.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// ContainerStatus contains details for the current status of this container.
+@derive(std.Json, Eq)
+pub struct ContainerStatus {
+    /// image is the name of container image that the container is running.
+    pub image: str,
+    /// imageID is the image ID of the container's image.
+    @std.Json(rename: "imageID") pub image_id: str,
+    /// name is a DNS_LABEL representing the unique name of the container.
+    pub name: str,
+    /// ready specifies whether the container is currently passing its readiness check.
+    pub ready: bool,
+    /// restartCount holds the number of times the container has been restarted.
+    @std.Json(rename: "restartCount") pub restart_count: i64,
+    /// allocatedResources represents the compute resources allocated for this container by the
+    /// node.
+    @std.Json(omit_empty: true, rename: "allocatedResources") pub allocated_resources: Map<str, str> = Map.new(),
+    /// allocatedResourcesStatus represents the status of various resources allocated for this Pod.
+    @std.Json(omit_empty: true, rename: "allocatedResourcesStatus") pub allocated_resources_status: Vec<kube.core.v1.ResourceStatus> = [],
+    /// containerID is the ID of the container in the format '<type>://<container_id>'.
+    @std.Json(omit_empty: true, rename: "containerID") pub container_id: Option<str> = .None,
+    /// lastState holds the last termination state of the container to help debug container crashes
+    /// and restarts.
+    @std.Json(omit_empty: true, rename: "lastState") pub last_state: Option<kube.core.v1.ContainerState> = .None,
+    /// resources represents the compute resource requests and limits that have been successfully
+    /// enacted on the running container after it has been started or has been successfully
+    /// resized.
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.ResourceRequirements> = .None,
+    /// started indicates whether the container has finished its postStart lifecycle hook and
+    /// passed its startup probe.
+    @std.Json(omit_empty: true) pub started: Option<bool> = .None,
+    /// state holds details about the container's current condition.
+    @std.Json(omit_empty: true) pub state: Option<kube.core.v1.ContainerState> = .None,
+    /// stopSignal reports the effective stop signal for this container
+    @std.Json(omit_empty: true, rename: "stopSignal") pub stop_signal: Option<str> = .None,
+    /// user represents user identity information initially attached to the first process of the
+    /// container
+    @std.Json(omit_empty: true) pub user: Option<kube.core.v1.ContainerUser> = .None,
+    /// volumeMounts represents the status of volume mounts.
+    @std.Json(omit_empty: true, rename: "volumeMounts") pub volume_mounts: Vec<kube.core.v1.VolumeMountStatus> = [],
+}
+
+/// ContainerUser represents user identity information
+@derive(std.Json, Eq)
+pub struct ContainerUser {
+    /// linux holds user identity information initially attached to the first process of the
+    /// containers in Linux.
+    @std.Json(omit_empty: true) pub linux: Option<kube.core.v1.LinuxContainerUser> = .None,
+}
+
+/// DaemonEndpoint contains information about a single Daemon endpoint.
+@derive(std.Json, Eq)
+pub struct DaemonEndpoint {
+    /// Port number of the given endpoint.
+    @std.Json(rename: "Port") pub port: i64,
+}
+
+/// Represents downward API info for projecting into a projected volume.
+@derive(std.Json, Eq)
+pub struct DownwardAPIProjection {
+    /// items is a list of DownwardAPIVolume file
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.DownwardAPIVolumeFile> = [],
+}
+
+/// DownwardAPIVolumeFile represents information to create the file containing the pod field
+@derive(std.Json, Eq)
+pub struct DownwardAPIVolumeFile {
+    /// path is the relative path name of the file to be created.
+    pub path: str,
+    /// fieldRef selects a field of the pod: only annotations, labels, name, namespace and uid are
+    /// supported.
+    @std.Json(omit_empty: true, rename: "fieldRef") pub field_ref: Option<kube.core.v1.ObjectFieldSelector> = .None,
+    /// mode is optional: mode bits used to set permissions on this file, must be an octal value
+    /// between 0000 and 0777 or a decimal value between 0 and 511.
+    @std.Json(omit_empty: true) pub mode: Option<i64> = .None,
+    /// resourceFieldRef selects a resource of the container: only resources limits and requests
+    /// (limits.cpu, limits.memory, requests.cpu and requests.memory) are currently supported.
+    @std.Json(omit_empty: true, rename: "resourceFieldRef") pub resource_field_ref: Option<kube.core.v1.ResourceFieldSelector> = .None,
+    /// user is Optional: The owner UID of the created file.
+    @std.Json(omit_empty: true) pub user: Option<i64> = .None,
+}
+
+/// DownwardAPIVolumeSource represents a volume containing downward API info.
+@derive(std.Json, Eq)
+pub struct DownwardAPIVolumeSource {
+    /// defaultMode is mode bits to use on created files by default.
+    @std.Json(omit_empty: true, rename: "defaultMode") pub default_mode: Option<i64> = .None,
+    /// defaultUser is Optional: The owner UID of the created files by default.
+    @std.Json(omit_empty: true, rename: "defaultUser") pub default_user: Option<i64> = .None,
+    /// items is a list of downward API volume file
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.DownwardAPIVolumeFile> = [],
+}
+
+/// Represents an empty directory for a pod.
+@derive(std.Json, Eq)
+pub struct EmptyDirVolumeSource {
+    /// medium represents what type of storage medium should back this directory.
+    @std.Json(omit_empty: true) pub medium: Option<str> = .None,
+    /// mode specifies the permission bits for the emptyDir directory, in numeric notation (e.g.,
+    /// 0755, 01777).
+    @std.Json(omit_empty: true) pub mode: Option<i64> = .None,
+    /// sizeLimit is the total amount of local storage required for this EmptyDir volume.
+    @std.Json(omit_empty: true, rename: "sizeLimit") pub size_limit: Option<str> = .None,
+}
+
+/// EnvFromSource represents the source of a set of ConfigMaps or Secrets
+@derive(std.Json, Eq)
+pub struct EnvFromSource {
+    /// configMapRef is the ConfigMap to select from
+    @std.Json(omit_empty: true, rename: "configMapRef") pub config_map_ref: Option<kube.core.v1.ConfigMapEnvSource> = .None,
+    /// prefix is the text to prepend to the name of each environment variable.
+    @std.Json(omit_empty: true) pub prefix: Option<str> = .None,
+    /// secretRef is the Secret to select from
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretEnvSource> = .None,
+}
+
+/// EnvVar represents an environment variable present in a Container.
+@derive(std.Json, Eq)
+pub struct EnvVar {
+    /// name is the name of the environment variable.
+    pub name: str,
+    /// value is the value of the environment variable.
+    @std.Json(omit_empty: true) pub value: Option<str> = .None,
+    /// valueFrom is the source for the environment variable's value.
+    @std.Json(omit_empty: true, rename: "valueFrom") pub value_from: Option<kube.core.v1.EnvVarSource> = .None,
+}
+
+/// EnvVarSource represents a source for the value of an EnvVar.
+@derive(std.Json, Eq)
+pub struct EnvVarSource {
+    /// configMapKeyRef selects a key of a ConfigMap.
+    @std.Json(omit_empty: true, rename: "configMapKeyRef") pub config_map_key_ref: Option<kube.core.v1.ConfigMapKeySelector> = .None,
+    /// fieldRef selects a field of the pod: supports metadata.name, metadata.namespace,
+    /// `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`, spec.nodeName,
+    /// spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+    @std.Json(omit_empty: true, rename: "fieldRef") pub field_ref: Option<kube.core.v1.ObjectFieldSelector> = .None,
+    /// fileKeyRef selects a key of the env file.
+    @std.Json(omit_empty: true, rename: "fileKeyRef") pub file_key_ref: Option<kube.core.v1.FileKeySelector> = .None,
+    /// resourceFieldRef selects a resource of the container: only resources limits and requests
+    /// (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and
+    /// requests.ephemeral-storage) are currently supported.
+    @std.Json(omit_empty: true, rename: "resourceFieldRef") pub resource_field_ref: Option<kube.core.v1.ResourceFieldSelector> = .None,
+    /// secretKeyRef selects a key of a secret in the pod's namespace
+    @std.Json(omit_empty: true, rename: "secretKeyRef") pub secret_key_ref: Option<kube.core.v1.SecretKeySelector> = .None,
+}
+
+/// An EphemeralContainer is a temporary container that you may add to an existing Pod for
+/// user-initiated activities such as debugging.
+@derive(std.Json, Eq)
+pub struct EphemeralContainer {
+    /// name of the ephemeral container specified as a DNS_LABEL.
+    pub name: str,
+    /// args are the arguments to the entrypoint.
+    @std.Json(omit_empty: true) pub args: Vec<str> = [],
+    /// command is the entrypoint array.
+    @std.Json(omit_empty: true) pub command: Vec<str> = [],
+    /// env is the list of environment variables to set in the container.
+    @std.Json(omit_empty: true) pub env: Vec<kube.core.v1.EnvVar> = [],
+    /// envFrom is the list of sources to populate environment variables in the container.
+    @std.Json(omit_empty: true, rename: "envFrom") pub env_from: Vec<kube.core.v1.EnvFromSource> = [],
+    /// hostCgroupNamespace is not allowed for ephemeral containers.
+    @std.Json(omit_empty: true, rename: "hostCgroupNamespace") pub host_cgroup_namespace: Option<bool> = .None,
+    /// image is the container image name.
+    @std.Json(omit_empty: true) pub image: Option<str> = .None,
+    /// imagePullPolicy is the image pull policy.
+    @std.Json(omit_empty: true, rename: "imagePullPolicy") pub image_pull_policy: Option<str> = .None,
+    /// lifecycle is not allowed for ephemeral containers.
+    @std.Json(omit_empty: true) pub lifecycle: Option<kube.core.v1.Lifecycle> = .None,
+    /// livenessProbe is not allowed for ephemeral containers.
+    @std.Json(omit_empty: true, rename: "livenessProbe") pub liveness_probe: Option<kube.core.v1.Probe> = .None,
+    /// ports are not allowed for ephemeral containers.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.core.v1.ContainerPort> = [],
+    /// readinessProbe is not allowed for ephemeral containers.
+    @std.Json(omit_empty: true, rename: "readinessProbe") pub readiness_probe: Option<kube.core.v1.Probe> = .None,
+    /// resizePolicy is the resources resize policy for the container.
+    @std.Json(omit_empty: true, rename: "resizePolicy") pub resize_policy: Vec<kube.core.v1.ContainerResizePolicy> = [],
+    /// resources are not allowed for ephemeral containers.
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.ResourceRequirements> = .None,
+    /// restartPolicy is the restart policy for the container to manage the restart behavior of
+    /// each container within a pod.
+    @std.Json(omit_empty: true, rename: "restartPolicy") pub restart_policy: Option<str> = .None,
+    /// restartPolicyRules represents a list of rules to be checked to determine if the container
+    /// should be restarted on exit.
+    @std.Json(omit_empty: true, rename: "restartPolicyRules") pub restart_policy_rules: Vec<kube.core.v1.ContainerRestartRule> = [],
+    /// securityContext is optional: SecurityContext defines the security options the ephemeral
+    /// container should be run with.
+    @std.Json(omit_empty: true, rename: "securityContext") pub security_context: Option<kube.core.v1.SecurityContext> = .None,
+    /// startupProbe is not allowed for ephemeral containers.
+    @std.Json(omit_empty: true, rename: "startupProbe") pub startup_probe: Option<kube.core.v1.Probe> = .None,
+    /// stdin indicates whether this container should allocate a buffer for stdin in the container
+    /// runtime.
+    @std.Json(omit_empty: true) pub stdin: Option<bool> = .None,
+    /// stdinOnce indicates whether the container runtime should close the stdin channel after it
+    /// has been opened by a single attach.
+    @std.Json(omit_empty: true, rename: "stdinOnce") pub stdin_once: Option<bool> = .None,
+    /// targetContainerName if set, the name of the container from PodSpec that this ephemeral
+    /// container targets.
+    @std.Json(omit_empty: true, rename: "targetContainerName") pub target_container_name: Option<str> = .None,
+    /// terminationMessagePath is the optional path at which the file to which the container's
+    /// termination message will be written is mounted into the container's filesystem.
+    @std.Json(omit_empty: true, rename: "terminationMessagePath") pub termination_message_path: Option<str> = .None,
+    /// terminationMessagePolicy indicates how the termination message should be populated.
+    @std.Json(omit_empty: true, rename: "terminationMessagePolicy") pub termination_message_policy: Option<str> = .None,
+    /// tty indicates whether this container should allocate a TTY for itself, also requires
+    /// 'stdin' to be true.
+    @std.Json(omit_empty: true) pub tty: Option<bool> = .None,
+    /// volumeDevices is the list of block devices to be used by the container.
+    @std.Json(omit_empty: true, rename: "volumeDevices") pub volume_devices: Vec<kube.core.v1.VolumeDevice> = [],
+    /// volumeMounts are the pod volumes to mount into the container's filesystem.
+    @std.Json(omit_empty: true, rename: "volumeMounts") pub volume_mounts: Vec<kube.core.v1.VolumeMount> = [],
+    /// workingDir is the container's working directory.
+    @std.Json(omit_empty: true, rename: "workingDir") pub working_dir: Option<str> = .None,
+}
+
+/// Represents an ephemeral volume that is handled by a normal storage driver.
+@derive(std.Json, Eq)
+pub struct EphemeralVolumeSource {
+    /// volumeClaimTemplate will be used to create a stand-alone PVC to provision the volume.
+    @std.Json(rename: "volumeClaimTemplate") pub volume_claim_template: kube.core.v1.PersistentVolumeClaimTemplate,
+}
+
+/// Event is a report of an event somewhere in the cluster.
+@derive(std.Json, Eq)
+pub struct Event {
+    /// involvedObject is the object that this event is about.
+    @std.Json(rename: "involvedObject") pub involved_object: kube.core.v1.ObjectReference,
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// action is what action was taken/failed regarding to the Regarding object.
+    @std.Json(omit_empty: true) pub action: Option<str> = .None,
+    /// count is the number of times this event has occurred.
+    @std.Json(omit_empty: true) pub count: Option<i64> = .None,
+    /// eventTime is the time when this Event was first observed.
+    @std.Json(omit_empty: true, rename: "eventTime") pub event_time: Option<str> = .None,
+    /// firstTimestamp is the time at which the event was first recorded.
+    @std.Json(omit_empty: true, rename: "firstTimestamp") pub first_timestamp: Option<str> = .None,
+    /// lastTimestamp is the time at which the most recent occurrence of this event was recorded.
+    @std.Json(omit_empty: true, rename: "lastTimestamp") pub last_timestamp: Option<str> = .None,
+    /// message is a human-readable description of the status of this operation.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason is a short, machine understandable string that gives the reason for the transition
+    /// into the object's current status.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// related is an optional secondary object for more complex actions.
+    @std.Json(omit_empty: true) pub related: Option<kube.core.v1.ObjectReference> = .None,
+    /// reportingComponent is the name of the controller that emitted this Event, e.g.
+    /// `kubernetes.io/kubelet`.
+    @std.Json(omit_empty: true, rename: "reportingComponent") pub reporting_component: Option<str> = .None,
+    /// reportingInstance is the ID of the controller instance, e.g. `kubelet-xyzf`.
+    @std.Json(omit_empty: true, rename: "reportingInstance") pub reporting_instance: Option<str> = .None,
+    /// series is data about the Event series this event represents or nil if it's a singleton
+    /// Event.
+    @std.Json(omit_empty: true) pub series: Option<kube.core.v1.EventSeries> = .None,
+    /// source is the component reporting this event.
+    @std.Json(omit_empty: true) pub source: Option<kube.core.v1.EventSource> = .None,
+    /// type is the type of this event (Normal, Warning), new types could be added in the future
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+impl kube.Object for Event { fn metadata(x: Event) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Event {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Event", plural: "events", scope: .Namespaced }
+    }
+}
+
+/// EventSeries contain information on series of events, i.e. thing that was/is happening
+/// continuously for some time.
+@derive(std.Json, Eq)
+pub struct EventSeries {
+    /// count is the number of occurrences in this series up to the last heartbeat time
+    @std.Json(omit_empty: true) pub count: Option<i64> = .None,
+    /// lastObservedTime is the time of the last occurrence observed
+    @std.Json(omit_empty: true, rename: "lastObservedTime") pub last_observed_time: Option<str> = .None,
+}
+
+/// EventSource contains information for an event.
+@derive(std.Json, Eq)
+pub struct EventSource {
+    /// component from which the event is generated.
+    @std.Json(omit_empty: true) pub component: Option<str> = .None,
+    /// host name on which the event is generated.
+    @std.Json(omit_empty: true) pub host: Option<str> = .None,
+}
+
+/// EvictionResponder allows you to specify the responder reacting to an Eviction.
+@derive(std.Json, Eq)
+pub struct EvictionResponder {
+    /// name allows you to identify the responder responding to the Eviction.
+    pub name: str,
+    /// priority for this responder.
+    pub priority: i64,
+}
+
+/// ExecAction describes a "run in container" action.
+@derive(std.Json, Eq)
+pub struct ExecAction {
+    /// command is the command line to execute inside the container, the working directory for the
+    /// command is root ('/') in the container's filesystem.
+    @std.Json(omit_empty: true) pub command: Vec<str> = [],
+}
+
+/// ExtraNodeAllocatableResource describes node allocatable resources that are added to the
+/// resources of a pod or of one of its containers.
+@derive(std.Json, Eq)
+pub struct ExtraNodeAllocatableResource {
+    /// containerName is the name of the init or regular container that these resources are added
+    /// to.
+    @std.Json(rename: "containerName") pub container_name: str,
+    /// limits are added to the limits of the pod or container, as described in containerName.
+    pub limits: Map<str, str> = Map.new(),
+    /// requests are added to the requests of the pod or container, as described in containerName.
+    @std.Json(omit_empty: true) pub requests: Map<str, str> = Map.new(),
+}
+
+/// Represents a Fibre Channel volume.
+@derive(std.Json, Eq)
+pub struct FCVolumeSource {
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// lun is Optional: FC target lun number
+    @std.Json(omit_empty: true) pub lun: Option<i64> = .None,
+    /// readOnly is Optional: Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// targetWWNs is Optional: FC target worldwide names (WWNs)
+    @std.Json(omit_empty: true, rename: "targetWWNs") pub target_wwns: Vec<str> = [],
+    /// wwids Optional: FC volume world wide identifiers (wwids) Either wwids or combination of
+    /// targetWWNs and lun must be set, but not both simultaneously.
+    @std.Json(omit_empty: true) pub wwids: Vec<str> = [],
+}
+
+/// FileKeySelector selects a key of the env file.
+@derive(std.Json, Eq)
+pub struct FileKeySelector {
+    /// key is the key within the env file.
+    pub key: str,
+    /// path is the path within the volume from which to select the file.
+    pub path: str,
+    /// volumeName is the name of the volume mount containing the env file.
+    @std.Json(rename: "volumeName") pub volume_name: str,
+    /// optional specifies whether the file or its key must be defined.
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// FlexPersistentVolumeSource represents a generic persistent volume resource that is
+/// provisioned/attached using an exec based plugin.
+@derive(std.Json, Eq)
+pub struct FlexPersistentVolumeSource {
+    /// driver is the name of the driver to use for this volume.
+    pub driver: str,
+    /// fsType is the Filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// options is Optional: this field holds extra command options if any.
+    @std.Json(omit_empty: true) pub options: Map<str, str> = Map.new(),
+    /// readOnly is Optional: defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is Optional: SecretRef is reference to the secret object containing sensitive
+    /// information to pass to the plugin scripts.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+}
+
+/// FlexVolume represents a generic volume resource that is provisioned/attached using an exec
+/// based plugin.
+@derive(std.Json, Eq)
+pub struct FlexVolumeSource {
+    /// driver is the name of the driver to use for this volume.
+    pub driver: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// options is Optional: this field holds extra command options if any.
+    @std.Json(omit_empty: true) pub options: Map<str, str> = Map.new(),
+    /// readOnly is Optional: defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is Optional: secretRef is reference to the secret object containing sensitive
+    /// information to pass to the plugin scripts.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+}
+
+/// Represents a Flocker volume mounted by the Flocker agent.
+@derive(std.Json, Eq)
+pub struct FlockerVolumeSource {
+    /// datasetName is Name of the dataset stored as metadata -> name on the dataset for Flocker
+    /// should be considered as deprecated
+    @std.Json(omit_empty: true, rename: "datasetName") pub dataset_name: Option<str> = .None,
+    /// datasetUUID is the UUID of the dataset.
+    @std.Json(omit_empty: true, rename: "datasetUUID") pub dataset_uuid: Option<str> = .None,
+}
+
+/// Represents a Persistent Disk resource in Google Compute Engine.
+@derive(std.Json, Eq)
+pub struct GCEPersistentDiskVolumeSource {
+    /// pdName is unique name of the PD resource in GCE.
+    @std.Json(rename: "pdName") pub pd_name: str,
+    /// fsType is filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// partition is the partition in the volume that you want to mount.
+    @std.Json(omit_empty: true) pub partition: Option<i64> = .None,
+    /// readOnly here will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// GRPCAction specifies an action involving a GRPC service.
+@derive(std.Json, Eq)
+pub struct GRPCAction {
+    /// port is the number of the gRPC service.
+    pub port: i64,
+    /// mode specifies the connection mode for the gRPC health probe.
+    @std.Json(omit_empty: true) pub mode: Option<str> = .None,
+    /// service is the name of the service to place in the gRPC HealthCheckRequest (see
+    /// https://github.com/grpc/grpc/blob/master/doc/health-checking.md).
+    @std.Json(omit_empty: true, rename: "service") pub service_: Option<str> = .None,
+}
+
+/// Represents a volume that is populated with the contents of a git repository.
+@derive(std.Json, Eq)
+pub struct GitRepoVolumeSource {
+    /// repository is the URL
+    pub repository: str,
+    /// directory is the target directory name.
+    @std.Json(omit_empty: true) pub directory: Option<str> = .None,
+    /// revision is the commit hash for the specified revision.
+    @std.Json(omit_empty: true) pub revision: Option<str> = .None,
+}
+
+/// Represents a Glusterfs mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct GlusterfsPersistentVolumeSource {
+    /// endpoints is the endpoint name that details Glusterfs topology.
+    pub endpoints: str,
+    /// path is the Glusterfs volume path.
+    pub path: str,
+    /// endpointsNamespace is the namespace that contains Glusterfs endpoint.
+    @std.Json(omit_empty: true, rename: "endpointsNamespace") pub endpoints_namespace: Option<str> = .None,
+    /// readOnly here will force the Glusterfs volume to be mounted with read-only permissions.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// Represents a Glusterfs mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct GlusterfsVolumeSource {
+    /// endpoints is the endpoint name that details Glusterfs topology.
+    pub endpoints: str,
+    /// path is the Glusterfs volume path.
+    pub path: str,
+    /// readOnly here will force the Glusterfs volume to be mounted with read-only permissions.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// HTTPGetAction describes an action based on HTTP Get requests.
+@derive(std.Json, Eq)
+pub struct HTTPGetAction {
+    /// port is the name or number of the port to access on the container.
+    pub port: kube.IntOrString,
+    /// host is the host name to connect to, defaults to the pod IP.
+    @std.Json(omit_empty: true) pub host: Option<str> = .None,
+    /// httpHeaders are the custom headers to set in the request.
+    @std.Json(omit_empty: true, rename: "httpHeaders") pub http_headers: Vec<kube.core.v1.HTTPHeader> = [],
+    /// path is the path to access on the HTTP server.
+    @std.Json(omit_empty: true) pub path: Option<str> = .None,
+    /// protocol selects the wire protocol for the probe connection.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+    /// scheme is the scheme to use for connecting to the host.
+    @std.Json(omit_empty: true) pub scheme: Option<str> = .None,
+}
+
+/// HTTPHeader describes a custom header to be used in HTTP probes
+@derive(std.Json, Eq)
+pub struct HTTPHeader {
+    /// name is the header field name.
+    pub name: str,
+    /// value is the header field value
+    pub value: str,
+}
+
+/// HostAlias holds the mapping between IP and hostnames that will be injected as an entry in
+/// the pod's hosts file.
+@derive(std.Json, Eq)
+pub struct HostAlias {
+    /// ip address of the host file entry.
+    pub ip: str,
+    /// hostnames for the above IP address.
+    @std.Json(omit_empty: true) pub hostnames: Vec<str> = [],
+}
+
+/// HostIP represents a single IP address allocated to the host.
+@derive(std.Json, Eq)
+pub struct HostIP {
+    /// ip is the IP address assigned to the host
+    pub ip: str,
+}
+
+/// Represents a host path mapped into a pod.
+@derive(std.Json, Eq)
+pub struct HostPathVolumeSource {
+    /// path of the directory on the host.
+    pub path: str,
+    /// type for HostPath Volume Defaults to "" More info:
+    /// https://kubernetes.io/docs/concepts/storage/volumes#hostpath
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// ISCSIPersistentVolumeSource represents an ISCSI disk.
+@derive(std.Json, Eq)
+pub struct ISCSIPersistentVolumeSource {
+    /// iqn is Target iSCSI Qualified Name.
+    pub iqn: str,
+    /// targetPortal is iSCSI Target Portal.
+    @std.Json(rename: "targetPortal") pub target_portal: str,
+    /// chapAuthDiscovery defines whether support iSCSI Discovery CHAP authentication
+    @std.Json(omit_empty: true, rename: "chapAuthDiscovery") pub chap_auth_discovery: Option<bool> = .None,
+    /// chapAuthSession defines whether support iSCSI Session CHAP authentication
+    @std.Json(omit_empty: true, rename: "chapAuthSession") pub chap_auth_session: Option<bool> = .None,
+    /// fsType is the filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// initiatorName is the custom iSCSI Initiator Name.
+    @std.Json(omit_empty: true, rename: "initiatorName") pub initiator_name: Option<str> = .None,
+    /// iscsiInterface is the interface Name that uses an iSCSI transport.
+    @std.Json(omit_empty: true, rename: "iscsiInterface") pub iscsi_interface: Option<str> = .None,
+    /// lun is iSCSI Target Lun number.
+    @std.Json(omit_empty: true) pub lun: Option<i64> = .None,
+    /// portals is the iSCSI Target Portal List.
+    @std.Json(omit_empty: true) pub portals: Vec<str> = [],
+    /// readOnly here will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is the CHAP Secret for iSCSI target and initiator authentication
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+}
+
+/// Represents an ISCSI disk.
+@derive(std.Json, Eq)
+pub struct ISCSIVolumeSource {
+    /// iqn is the target iSCSI Qualified Name.
+    pub iqn: str,
+    /// targetPortal is iSCSI Target Portal.
+    @std.Json(rename: "targetPortal") pub target_portal: str,
+    /// chapAuthDiscovery defines whether support iSCSI Discovery CHAP authentication
+    @std.Json(omit_empty: true, rename: "chapAuthDiscovery") pub chap_auth_discovery: Option<bool> = .None,
+    /// chapAuthSession defines whether support iSCSI Session CHAP authentication
+    @std.Json(omit_empty: true, rename: "chapAuthSession") pub chap_auth_session: Option<bool> = .None,
+    /// fsType is the filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// initiatorName is the custom iSCSI Initiator Name.
+    @std.Json(omit_empty: true, rename: "initiatorName") pub initiator_name: Option<str> = .None,
+    /// iscsiInterface is the interface Name that uses an iSCSI transport.
+    @std.Json(omit_empty: true, rename: "iscsiInterface") pub iscsi_interface: Option<str> = .None,
+    /// lun represents iSCSI Target Lun number.
+    @std.Json(omit_empty: true) pub lun: Option<i64> = .None,
+    /// portals is the iSCSI Target Portal List.
+    @std.Json(omit_empty: true) pub portals: Vec<str> = [],
+    /// readOnly here will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is the CHAP Secret for iSCSI target and initiator authentication
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+}
+
+/// ImageVolumeSource represents a image volume resource.
+@derive(std.Json, Eq)
+pub struct ImageVolumeSource {
+    /// pullPolicy is the policy for pulling OCI objects.
+    @std.Json(omit_empty: true, rename: "pullPolicy") pub pull_policy: Option<str> = .None,
+    /// reference is required: Image or artifact reference to be used.
+    @std.Json(omit_empty: true) pub reference: Option<str> = .None,
+}
+
+/// ImageVolumeStatus represents the image-based volume status.
+@derive(std.Json, Eq)
+pub struct ImageVolumeStatus {
+    /// imageRef is the digest of the image used for this volume.
+    @std.Json(rename: "imageRef") pub image_ref: str,
+}
+
+/// Maps a string key to a path within a volume.
+@derive(std.Json, Eq)
+pub struct KeyToPath {
+    /// key is the key to project.
+    pub key: str,
+    /// path is the relative path of the file to map the key to.
+    pub path: str,
+    /// mode is Optional: mode bits used to set permissions on this file.
+    @std.Json(omit_empty: true) pub mode: Option<i64> = .None,
+    /// user is Optional: The owner UID of the created file.
+    @std.Json(omit_empty: true) pub user: Option<i64> = .None,
+}
+
+/// Lifecycle describes actions that the management system should take in response to container
+/// lifecycle events.
+@derive(std.Json, Eq)
+pub struct Lifecycle {
+    /// postStart is called immediately after a container is created.
+    @std.Json(omit_empty: true, rename: "postStart") pub post_start: Option<kube.core.v1.LifecycleHandler> = .None,
+    /// preStop is called immediately before a container is terminated due to an API request or
+    /// management event such as liveness/startup probe failure, preemption, resource contention,
+    /// etc.
+    @std.Json(omit_empty: true, rename: "preStop") pub pre_stop: Option<kube.core.v1.LifecycleHandler> = .None,
+    /// stopSignal defines which signal will be sent to a container when it is being stopped.
+    @std.Json(omit_empty: true, rename: "stopSignal") pub stop_signal: Option<str> = .None,
+}
+
+/// LifecycleHandler defines a specific action that should be taken in a lifecycle hook.
+@derive(std.Json, Eq)
+pub struct LifecycleHandler {
+    /// exec specifies a command to execute in the container.
+    @std.Json(omit_empty: true) pub exec: Option<kube.core.v1.ExecAction> = .None,
+    /// httpGet specifies an HTTP GET request to perform.
+    @std.Json(omit_empty: true, rename: "httpGet") pub http_get: Option<kube.core.v1.HTTPGetAction> = .None,
+    /// sleep represents a duration that the container should sleep.
+    @std.Json(omit_empty: true) pub sleep: Option<kube.core.v1.SleepAction> = .None,
+    /// tcpSocket is NOT supported as a LifecycleHandler and kept for backward compatibility.
+    @std.Json(omit_empty: true, rename: "tcpSocket") pub tcp_socket: Option<kube.core.v1.TCPSocketAction> = .None,
+}
+
+/// LimitRange sets resource usage limits for each kind of resource in a Namespace.
+@derive(std.Json, Eq)
+pub struct LimitRange {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the limits enforced.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.LimitRangeSpec> = .None,
+}
+
+impl kube.Object for LimitRange { fn metadata(x: LimitRange) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for LimitRange {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "LimitRange", plural: "limitranges", scope: .Namespaced }
+    }
+}
+
+/// LimitRangeItem defines a min/max usage limit for any resource that matches on kind.
+@derive(std.Json, Eq)
+pub struct LimitRangeItem {
+    /// type of resource that this limit applies to.
+    @std.Json(rename: "type") pub type_: str,
+    /// default specifies resource limit values by resource name.
+    @std.Json(omit_empty: true, rename: "default") pub default_: Map<str, str> = Map.new(),
+    /// defaultRequest specifies resource request values by resource name.
+    @std.Json(omit_empty: true, rename: "defaultRequest") pub default_request: Map<str, str> = Map.new(),
+    /// max usage constraints on this kind by resource name.
+    @std.Json(omit_empty: true) pub max: Map<str, str> = Map.new(),
+    /// maxLimitRequestRatio if specified, the named resource must have a request and limit that
+    /// are both non-zero where limit divided by request is less than or equal to the enumerated
+    /// value; this represents the max burst for the named resource.
+    @std.Json(omit_empty: true, rename: "maxLimitRequestRatio") pub max_limit_request_ratio: Map<str, str> = Map.new(),
+    /// min usage constraints on this kind by resource name.
+    @std.Json(omit_empty: true) pub min: Map<str, str> = Map.new(),
+}
+
+/// LimitRangeSpec defines a min/max usage limit for resources that match on kind.
+@derive(std.Json, Eq)
+pub struct LimitRangeSpec {
+    /// limits is the list of LimitRangeItem objects that are enforced.
+    pub limits: Vec<kube.core.v1.LimitRangeItem> = [],
+}
+
+/// LinuxContainerUser represents user identity information in Linux containers
+@derive(std.Json, Eq)
+pub struct LinuxContainerUser {
+    /// gid is the primary gid initially attached to the first process in the container
+    pub gid: i64,
+    /// uid is the primary uid initially attached to the first process in the container
+    pub uid: i64,
+    /// supplementalGroups are the supplemental groups initially attached to the first process in
+    /// the container
+    @std.Json(omit_empty: true, rename: "supplementalGroups") pub supplemental_groups: Vec<i64> = [],
+}
+
+/// LoadBalancerIngress represents the status of a load-balancer ingress point: traffic
+/// intended for the service should be sent to an ingress point.
+@derive(std.Json, Eq)
+pub struct LoadBalancerIngress {
+    /// hostname is set for load-balancer ingress points that are DNS based (typically AWS
+    /// load-balancers)
+    @std.Json(omit_empty: true) pub hostname: Option<str> = .None,
+    /// ip is set for load-balancer ingress points that are IP based (typically GCE or OpenStack
+    /// load-balancers)
+    @std.Json(omit_empty: true) pub ip: Option<str> = .None,
+    /// ipMode specifies how the load-balancer IP behaves, and may only be specified when the ip
+    /// field is specified.
+    @std.Json(omit_empty: true, rename: "ipMode") pub ip_mode: Option<str> = .None,
+    /// ports is a list of records of service ports If used, every port defined in the service
+    /// should have an entry in it
+    @std.Json(omit_empty: true) pub ports: Vec<kube.core.v1.PortStatus> = [],
+}
+
+/// LoadBalancerStatus represents the status of a load-balancer.
+@derive(std.Json, Eq)
+pub struct LoadBalancerStatus {
+    /// ingress is a list containing ingress points for the load-balancer.
+    @std.Json(omit_empty: true) pub ingress: Vec<kube.core.v1.LoadBalancerIngress> = [],
+}
+
+/// LocalObjectReference contains enough information to let you locate the referenced object
+/// inside the same namespace.
+@derive(std.Json, Eq)
+pub struct LocalObjectReference {
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+}
+
+/// Local represents directly-attached storage with node affinity
+@derive(std.Json, Eq)
+pub struct LocalVolumeSource {
+    /// path of the full path to the volume on the node.
+    pub path: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+}
+
+/// ModifyVolumeStatus represents the status object of ControllerModifyVolume operation
+@derive(std.Json, Eq)
+pub struct ModifyVolumeStatus {
+    /// status is the status of the ControllerModifyVolume operation.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// targetVolumeAttributesClassName is the name of the VolumeAttributesClass the PVC currently
+    /// being reconciled
+    @std.Json(omit_empty: true, rename: "targetVolumeAttributesClassName") pub target_volume_attributes_class_name: Option<str> = .None,
+}
+
+/// Represents an NFS mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct NFSVolumeSource {
+    /// path that is exported by the NFS server.
+    pub path: str,
+    /// server is the hostname or IP address of the NFS server.
+    pub server: str,
+    /// readOnly here will force the NFS export to be mounted with read-only permissions.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// Namespace provides a scope for Names.
+@derive(std.Json, Eq)
+pub struct Namespace {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the behavior of the Namespace.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.NamespaceSpec> = .None,
+    /// status describes the current status of a Namespace.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.NamespaceStatus> = .None,
+}
+
+impl kube.Object for Namespace { fn metadata(x: Namespace) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Namespace {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Namespace", plural: "namespaces", scope: .Cluster }
+    }
+}
+
+/// NamespaceCondition contains details about state of namespace.
+@derive(std.Json, Eq)
+pub struct NamespaceCondition {
+    /// status of the condition, one of True, False, Unknown.
+    pub status: str,
+    /// type of namespace controller condition.
+    @std.Json(rename: "type") pub type_: str,
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human-readable message indicating details about last transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason is the unique, one-word, CamelCase reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// NamespaceSpec describes the attributes on a Namespace.
+@derive(std.Json, Eq)
+pub struct NamespaceSpec {
+    /// finalizers is an opaque list of values that must be empty to permanently remove object from
+    /// storage.
+    @std.Json(omit_empty: true) pub finalizers: Vec<str> = [],
+}
+
+/// NamespaceStatus is information about the current status of a Namespace.
+@derive(std.Json, Eq)
+pub struct NamespaceStatus {
+    /// Represents the latest available observations of a namespace's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.core.v1.NamespaceCondition> = [],
+    /// Phase is the current lifecycle phase of the namespace.
+    @std.Json(omit_empty: true) pub phase: Option<str> = .None,
+}
+
+/// Node is a worker node in Kubernetes.
+@derive(std.Json, Eq)
+pub struct Node {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the behavior of a node.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.NodeSpec> = .None,
+    /// status is the most recently observed status of the node.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.NodeStatus> = .None,
+}
+
+impl kube.Object for Node { fn metadata(x: Node) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Node {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Node", plural: "nodes", scope: .Cluster }
+    }
+}
+
+/// NodeAddress contains information for the node's address.
+@derive(std.Json, Eq)
+pub struct NodeAddress {
+    /// address is the node address.
+    pub address: str,
+    /// type is the node address type, one of Hostname, ExternalIP or InternalIP.
+    @std.Json(rename: "type") pub type_: str,
+}
+
+/// Node affinity is a group of node affinity scheduling rules.
+@derive(std.Json, Eq)
+pub struct NodeAffinity {
+    /// preferredDuringSchedulingIgnoredDuringExecution specifies that the scheduler will prefer to
+    /// schedule pods to nodes that satisfy the affinity expressions specified by this field, but
+    /// it may choose a node that violates one or more of the expressions.
+    @std.Json(omit_empty: true, rename: "preferredDuringSchedulingIgnoredDuringExecution") pub preferred_during_scheduling_ignored_during_execution: Vec<kube.core.v1.PreferredSchedulingTerm> = [],
+    /// requiredDuringSchedulingIgnoredDuringExecution specifies that if the affinity requirements
+    /// specified by this field are not met at scheduling time, the pod will not be scheduled onto
+    /// the node.
+    @std.Json(omit_empty: true, rename: "requiredDuringSchedulingIgnoredDuringExecution") pub required_during_scheduling_ignored_during_execution: Option<kube.core.v1.NodeSelector> = .None,
+}
+
+/// NodeCondition contains condition information for a node.
+@derive(std.Json, Eq)
+pub struct NodeCondition {
+    /// status is the status of the condition, one of True, False, Unknown.
+    pub status: str,
+    /// type is the type of node condition.
+    @std.Json(rename: "type") pub type_: str,
+    /// lastHeartbeatTime is the last time we got an update on a given condition.
+    @std.Json(omit_empty: true, rename: "lastHeartbeatTime") pub last_heartbeat_time: Option<str> = .None,
+    /// lastTransitionTime is the last time the condition transit from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human readable message indicating details about last transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason is the (brief) reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// NodeConfigSource specifies a source of node configuration.
+@derive(std.Json, Eq)
+pub struct NodeConfigSource {
+    /// configMap is a reference to a Node's ConfigMap
+    @std.Json(omit_empty: true, rename: "configMap") pub config_map: Option<kube.core.v1.ConfigMapNodeConfigSource> = .None,
+}
+
+/// NodeConfigStatus describes the status of the config assigned by Node.Spec.ConfigSource.
+@derive(std.Json, Eq)
+pub struct NodeConfigStatus {
+    /// active reports the checkpointed config the node is actively using.
+    @std.Json(omit_empty: true) pub active: Option<kube.core.v1.NodeConfigSource> = .None,
+    /// assigned reports the checkpointed config the node will try to use.
+    @std.Json(omit_empty: true) pub assigned: Option<kube.core.v1.NodeConfigSource> = .None,
+    /// error describes any problems reconciling the Spec.ConfigSource to the Active config.
+    @std.Json(omit_empty: true) pub error: Option<str> = .None,
+    /// lastKnownGood reports the checkpointed config the node will fall back to when it encounters
+    /// an error attempting to use the Assigned config.
+    @std.Json(omit_empty: true, rename: "lastKnownGood") pub last_known_good: Option<kube.core.v1.NodeConfigSource> = .None,
+}
+
+/// NodeDaemonEndpoints lists ports opened by daemons running on the Node.
+@derive(std.Json, Eq)
+pub struct NodeDaemonEndpoints {
+    /// Endpoint on which Kubelet is listening.
+    @std.Json(omit_empty: true, rename: "kubeletEndpoint") pub kubelet_endpoint: Option<kube.core.v1.DaemonEndpoint> = .None,
+}
+
+/// NodeFeatures describes the set of features implemented by the CRI implementation.
+@derive(std.Json, Eq)
+pub struct NodeFeatures {
+    /// supplementalGroupsPolicy is set to true if the runtime supports SupplementalGroupsPolicy
+    /// and ContainerUser.
+    @std.Json(omit_empty: true, rename: "supplementalGroupsPolicy") pub supplemental_groups_policy: Option<bool> = .None,
+}
+
+/// NodePodPreemptionPolicy defines the node-level policies governing preemption for pods on
+/// this node.
+@derive(std.Json, Eq)
+pub struct NodePodPreemptionPolicy {
+    /// disableResizePreemption lists the owners (e.g., autoscalers, operators, administrators)
+    /// that have requested to disable scheduler and Kubelet preemption for in-place pod resize on
+    /// this node.
+    @std.Json(omit_empty: true, rename: "disableResizePreemption") pub disable_resize_preemption: Vec<str> = [],
+}
+
+/// NodeRuntimeHandler is a set of runtime handler information.
+@derive(std.Json, Eq)
+pub struct NodeRuntimeHandler {
+    /// features is the set of supported features.
+    @std.Json(omit_empty: true) pub features: Option<kube.core.v1.NodeRuntimeHandlerFeatures> = .None,
+    /// name is the runtime handler name.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+}
+
+/// NodeRuntimeHandlerFeatures is a set of features implemented by the runtime handler.
+@derive(std.Json, Eq)
+pub struct NodeRuntimeHandlerFeatures {
+    /// cgroupNamespaces is set to true if the runtime handler supports specifying whether to use
+    /// the host cgroup namespace for privileged and non-privileged containers.
+    @std.Json(omit_empty: true, rename: "cgroupNamespaces") pub cgroup_namespaces: Option<bool> = .None,
+    /// recursiveReadOnlyMounts is set to true if the runtime handler supports
+    /// RecursiveReadOnlyMounts.
+    @std.Json(omit_empty: true, rename: "recursiveReadOnlyMounts") pub recursive_read_only_mounts: Option<bool> = .None,
+    /// userNamespaces is set to true if the runtime handler supports UserNamespaces, including for
+    /// volumes.
+    @std.Json(omit_empty: true, rename: "userNamespaces") pub user_namespaces: Option<bool> = .None,
+}
+
+/// A node selector represents the union of the results of one or more label queries over a set
+/// of nodes; that is, it represents the OR of the selectors represented by the node selector
+/// terms.
+@derive(std.Json, Eq)
+pub struct NodeSelector {
+    /// nodeSelectorTerms is a list of node selector terms.
+    @std.Json(rename: "nodeSelectorTerms") pub node_selector_terms: Vec<kube.core.v1.NodeSelectorTerm> = [],
+}
+
+/// A node selector requirement is a selector that contains values, a key, and an operator that
+/// relates the key and values.
+@derive(std.Json, Eq)
+pub struct NodeSelectorRequirement {
+    /// key is the label key that the selector applies to.
+    pub key: str,
+    /// operator represents a key's relationship to a set of values.
+    pub operator: str,
+    /// values is an array of string values.
+    @std.Json(omit_empty: true) pub values: Vec<str> = [],
+}
+
+/// A null or empty node selector term matches no objects.
+@derive(std.Json, Eq)
+pub struct NodeSelectorTerm {
+    /// matchExpressions is a list of node selector requirements by node's labels.
+    @std.Json(omit_empty: true, rename: "matchExpressions") pub match_expressions: Vec<kube.core.v1.NodeSelectorRequirement> = [],
+    /// matchFields is a list of node selector requirements by node's fields.
+    @std.Json(omit_empty: true, rename: "matchFields") pub match_fields: Vec<kube.core.v1.NodeSelectorRequirement> = [],
+}
+
+/// NodeSpec describes the attributes that a node is created with.
+@derive(std.Json, Eq)
+pub struct NodeSpec {
+    /// configSource previously used to specify the source of the node's configuration for the
+    /// DynamicKubeletConfig feature.
+    @std.Json(omit_empty: true, rename: "configSource") pub config_source: Option<kube.core.v1.NodeConfigSource> = .None,
+    /// externalID is deprecated.
+    @std.Json(omit_empty: true, rename: "externalID") pub external_id: Option<str> = .None,
+    /// podCIDR represents the pod IP range assigned to the node.
+    @std.Json(omit_empty: true, rename: "podCIDR") pub pod_cidr: Option<str> = .None,
+    /// podCIDRs represents the IP ranges assigned to the node for usage by Pods on that node.
+    @std.Json(omit_empty: true, rename: "podCIDRs") pub pod_cidrs: Vec<str> = [],
+    /// podPreemptionPolicy controls the node-level preemption behaviors for pods on this node.
+    @std.Json(omit_empty: true, rename: "podPreemptionPolicy") pub pod_preemption_policy: Option<kube.core.v1.NodePodPreemptionPolicy> = .None,
+    /// providerID is the ID of the node assigned by the cloud provider in the format:
+    /// <ProviderName>://<ProviderSpecificNodeID>
+    @std.Json(omit_empty: true, rename: "providerID") pub provider_id: Option<str> = .None,
+    /// taints if specified, is the node's taints.
+    @std.Json(omit_empty: true) pub taints: Vec<kube.core.v1.Taint> = [],
+    /// unschedulable controls node schedulability of new pods.
+    @std.Json(omit_empty: true) pub unschedulable: Option<bool> = .None,
+}
+
+/// NodeStatus is information about the current status of a node.
+@derive(std.Json, Eq)
+pub struct NodeStatus {
+    /// List of addresses reachable to the node.
+    @std.Json(omit_empty: true) pub addresses: Vec<kube.core.v1.NodeAddress> = [],
+    /// Allocatable represents the resources of a node that are available for scheduling.
+    @std.Json(omit_empty: true) pub allocatable: Map<str, str> = Map.new(),
+    /// Capacity represents the total resources of a node.
+    @std.Json(omit_empty: true) pub capacity: Map<str, str> = Map.new(),
+    /// Conditions is an array of current observed node conditions.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.core.v1.NodeCondition> = [],
+    /// Status of the config assigned to the node via the dynamic Kubelet config feature.
+    @std.Json(omit_empty: true) pub config: Option<kube.core.v1.NodeConfigStatus> = .None,
+    /// Endpoints of daemons running on the Node.
+    @std.Json(omit_empty: true, rename: "daemonEndpoints") pub daemon_endpoints: Option<kube.core.v1.NodeDaemonEndpoints> = .None,
+    /// DeclaredFeatures represents the features related to feature gates that are declared by the
+    /// node.
+    @std.Json(omit_empty: true, rename: "declaredFeatures") pub declared_features: Vec<str> = [],
+    /// Features describes the set of features implemented by the CRI implementation.
+    @std.Json(omit_empty: true) pub features: Option<kube.core.v1.NodeFeatures> = .None,
+    /// List of container images on this node
+    @std.Json(omit_empty: true) pub images: Vec<kube.core.v1.ContainerImage> = [],
+    /// Set of ids/uuids to uniquely identify the node.
+    @std.Json(omit_empty: true, rename: "nodeInfo") pub node_info: Option<kube.core.v1.NodeSystemInfo> = .None,
+    /// NodePhase is the recently observed lifecycle phase of the node.
+    @std.Json(omit_empty: true) pub phase: Option<str> = .None,
+    /// The available runtime handlers.
+    @std.Json(omit_empty: true, rename: "runtimeHandlers") pub runtime_handlers: Vec<kube.core.v1.NodeRuntimeHandler> = [],
+    /// List of volumes that are attached to the node.
+    @std.Json(omit_empty: true, rename: "volumesAttached") pub volumes_attached: Vec<kube.core.v1.AttachedVolume> = [],
+    /// List of attachable volumes in use (mounted) by the node.
+    @std.Json(omit_empty: true, rename: "volumesInUse") pub volumes_in_use: Vec<str> = [],
+}
+
+/// NodeSwapStatus represents swap memory information.
+@derive(std.Json, Eq)
+pub struct NodeSwapStatus {
+    /// capacity is the total amount of swap memory in bytes.
+    @std.Json(omit_empty: true) pub capacity: Option<i64> = .None,
+}
+
+/// NodeSystemInfo is a set of ids/uuids to uniquely identify the node.
+@derive(std.Json, Eq)
+pub struct NodeSystemInfo {
+    /// architecture reported by the node.
+    pub architecture: str,
+    /// bootID reported by the node.
+    @std.Json(rename: "bootID") pub boot_id: str,
+    /// containerRuntimeVersion reported by the node through runtime remote API (e.g.
+    /// containerd://1.4.2).
+    @std.Json(rename: "containerRuntimeVersion") pub container_runtime_version: str,
+    /// kernelVersion is kernel Version reported by the node from 'uname -r' (e.g.
+    /// 3.16.0-0.bpo.4-amd64).
+    @std.Json(rename: "kernelVersion") pub kernel_version: str,
+    /// kubeProxyVersion reported by the node, deprecated.
+    @std.Json(rename: "kubeProxyVersion") pub kube_proxy_version: str,
+    /// kubeletVersion reported by the node.
+    @std.Json(rename: "kubeletVersion") pub kubelet_version: str,
+    /// machineID reported by the node.
+    @std.Json(rename: "machineID") pub machine_id: str,
+    /// operatingSystem reported by the node.
+    @std.Json(rename: "operatingSystem") pub operating_system: str,
+    /// osImage reported by the node from /etc/os-release (e.g. Debian GNU/Linux 7 (wheezy)).
+    @std.Json(rename: "osImage") pub os_image: str,
+    /// systemUUID reported by the node.
+    @std.Json(rename: "systemUUID") pub system_uuid: str,
+    /// runningInUserNamespace indicates whether the node is running in a user namespace.
+    @std.Json(omit_empty: true, rename: "runningInUserNamespace") pub running_in_user_namespace: Option<bool> = .None,
+    /// swap reported by the node.
+    @std.Json(omit_empty: true) pub swap: Option<kube.core.v1.NodeSwapStatus> = .None,
+}
+
+/// ObjectFieldSelector selects an APIVersioned field of an object.
+@derive(std.Json, Eq)
+pub struct ObjectFieldSelector {
+    /// fieldPath is the path of the field to select in the specified API version.
+    @std.Json(rename: "fieldPath") pub field_path: str,
+    /// apiVersion is the version of the schema the FieldPath is written in terms of, defaults to
+    /// "v1".
+    @std.Json(omit_empty: true, rename: "apiVersion") pub api_version: Option<str> = .None,
+}
+
+/// ObjectReference contains enough information to let you inspect or modify the referred
+/// object.
+@derive(std.Json, Eq)
+pub struct ObjectReference {
+    /// apiVersion is API version of the referent.
+    @std.Json(omit_empty: true, rename: "apiVersion") pub api_version: Option<str> = .None,
+    /// fieldPath if referring to a piece of an object instead of an entire object, this string
+    /// should contain a valid JSON/Go field access statement, such as
+    /// desiredState.manifest.containers[2].
+    @std.Json(omit_empty: true, rename: "fieldPath") pub field_path: Option<str> = .None,
+    /// kind of the referent.
+    @std.Json(omit_empty: true) pub kind: Option<str> = .None,
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// namespace of the referent.
+    @std.Json(omit_empty: true, rename: "namespace") pub namespace_: Option<str> = .None,
+    /// resourceVersion is the specific resourceVersion to which this reference is made, if any.
+    @std.Json(omit_empty: true, rename: "resourceVersion") pub resource_version: Option<str> = .None,
+    /// uid of the referent.
+    @std.Json(omit_empty: true) pub uid: Option<str> = .None,
+}
+
+/// PersistentVolume (PV) is a storage resource provisioned by an administrator.
+@derive(std.Json, Eq)
+pub struct PersistentVolume {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines a specification of a persistent volume owned by the cluster.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.PersistentVolumeSpec> = .None,
+    /// status represents the current information/status for the persistent volume.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.PersistentVolumeStatus> = .None,
+}
+
+impl kube.Object for PersistentVolume { fn metadata(x: PersistentVolume) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for PersistentVolume {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "PersistentVolume", plural: "persistentvolumes", scope: .Cluster }
+    }
+}
+
+/// PersistentVolumeClaim is a user's request for and claim to a persistent volume
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaim {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the desired characteristics of a volume requested by a pod author.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.PersistentVolumeClaimSpec> = .None,
+    /// status represents the current information/status of a persistent volume claim.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.PersistentVolumeClaimStatus> = .None,
+}
+
+impl kube.Object for PersistentVolumeClaim { fn metadata(x: PersistentVolumeClaim) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for PersistentVolumeClaim {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "PersistentVolumeClaim", plural: "persistentvolumeclaims", scope: .Namespaced }
+    }
+}
+
+/// PersistentVolumeClaimCondition contains details about state of pvc
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaimCondition {
+    /// status is the status of the condition.
+    pub status: str,
+    /// type is the type of the condition.
+    @std.Json(rename: "type") pub type_: str,
+    /// lastProbeTime is the time we probed the condition.
+    @std.Json(omit_empty: true, rename: "lastProbeTime") pub last_probe_time: Option<str> = .None,
+    /// lastTransitionTime is the time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is the human-readable message indicating details about last transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason is a unique, this should be a short, machine understandable string that gives the
+    /// reason for condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// PersistentVolumeClaimSpec describes the common attributes of storage devices and allows a
+/// Source for provider-specific attributes
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaimSpec {
+    /// accessModes contains the desired access modes the volume should have.
+    @std.Json(omit_empty: true, rename: "accessModes") pub access_modes: Vec<str> = [],
+    /// dataSource field can be used to specify either: * An existing VolumeSnapshot object
+    /// (snapshot.storage.k8s.io/VolumeSnapshot) * An existing PVC (PersistentVolumeClaim) If the
+    /// provisioner or an external controller can support the specified data source, it will create
+    /// a new volume based on the contents of the specified data source.
+    @std.Json(omit_empty: true, rename: "dataSource") pub data_source: Option<kube.core.v1.TypedLocalObjectReference> = .None,
+    /// dataSourceRef specifies the object from which to populate the volume with data, if a
+    /// non-empty volume is desired.
+    @std.Json(omit_empty: true, rename: "dataSourceRef") pub data_source_ref: Option<kube.core.v1.TypedObjectReference> = .None,
+    /// resources represents the minimum resources the volume should have.
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.VolumeResourceRequirements> = .None,
+    /// selector is a label query over volumes to consider for binding.
+    @std.Json(omit_empty: true) pub selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// storageClassName is the name of the StorageClass required by the claim.
+    @std.Json(omit_empty: true, rename: "storageClassName") pub storage_class_name: Option<str> = .None,
+    /// volumeAttributesClassName may be used to set the VolumeAttributesClass used by this claim.
+    @std.Json(omit_empty: true, rename: "volumeAttributesClassName") pub volume_attributes_class_name: Option<str> = .None,
+    /// volumeMode defines what type of volume is required by the claim.
+    @std.Json(omit_empty: true, rename: "volumeMode") pub volume_mode: Option<str> = .None,
+    /// volumeName is the binding reference to the PersistentVolume backing this claim.
+    @std.Json(omit_empty: true, rename: "volumeName") pub volume_name: Option<str> = .None,
+}
+
+/// PersistentVolumeClaimStatus is the current status of a persistent volume claim.
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaimStatus {
+    /// accessModes contains the actual access modes the volume backing the PVC has.
+    @std.Json(omit_empty: true, rename: "accessModes") pub access_modes: Vec<str> = [],
+    /// allocatedResourceStatuses stores status of resource being resized for the given PVC.
+    @std.Json(omit_empty: true, rename: "allocatedResourceStatuses") pub allocated_resource_statuses: Map<str, str> = Map.new(),
+    /// allocatedResources tracks the resources allocated to a PVC including its capacity.
+    @std.Json(omit_empty: true, rename: "allocatedResources") pub allocated_resources: Map<str, str> = Map.new(),
+    /// capacity represents the actual resources of the underlying volume.
+    @std.Json(omit_empty: true) pub capacity: Map<str, str> = Map.new(),
+    /// conditions is the current Condition of persistent volume claim.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.core.v1.PersistentVolumeClaimCondition> = [],
+    /// currentVolumeAttributesClassName is the current name of the VolumeAttributesClass the PVC
+    /// is using.
+    @std.Json(omit_empty: true, rename: "currentVolumeAttributesClassName") pub current_volume_attributes_class_name: Option<str> = .None,
+    /// healthStatus contains the latest controller-reported health information for the volume
+    /// bound to this claim.
+    @std.Json(omit_empty: true, rename: "healthStatus") pub health_status: Option<kube.core.v1.VolumeHealthStatus> = .None,
+    /// ModifyVolumeStatus represents the status object of ControllerModifyVolume operation.
+    @std.Json(omit_empty: true, rename: "modifyVolumeStatus") pub modify_volume_status: Option<kube.core.v1.ModifyVolumeStatus> = .None,
+    /// phase represents the current phase of PersistentVolumeClaim.
+    @std.Json(omit_empty: true) pub phase: Option<str> = .None,
+}
+
+/// PersistentVolumeClaimTemplate is used to produce PersistentVolumeClaim objects as part of
+/// an EphemeralVolumeSource.
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaimTemplate {
+    /// spec is the specification for the PersistentVolumeClaim.
+    pub spec: kube.core.v1.PersistentVolumeClaimSpec,
+    /// metadata may contain labels and annotations that will be copied into the PVC when creating
+    /// it.
+    @std.Json(omit_empty: true) pub metadata: Option<kube.ObjectMeta> = .None,
+}
+
+/// PersistentVolumeClaimVolumeSource references the user's PVC in the same namespace.
+@derive(std.Json, Eq)
+pub struct PersistentVolumeClaimVolumeSource {
+    /// claimName is the name of a PersistentVolumeClaim in the same namespace as the pod using
+    /// this volume.
+    @std.Json(rename: "claimName") pub claim_name: str,
+    /// readOnly Will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// PersistentVolumeSpec is the specification of a persistent volume.
+@derive(std.Json, Eq)
+pub struct PersistentVolumeSpec {
+    /// accessModes contains all ways the volume can be mounted.
+    @std.Json(omit_empty: true, rename: "accessModes") pub access_modes: Vec<str> = [],
+    /// awsElasticBlockStore represents an AWS Disk resource that is attached to a kubelet's host
+    /// machine and then exposed to the pod.
+    @std.Json(omit_empty: true, rename: "awsElasticBlockStore") pub aws_elastic_block_store: Option<kube.core.v1.AWSElasticBlockStoreVolumeSource> = .None,
+    /// azureDisk represents an Azure Data Disk mount on the host and bind mount to the pod.
+    @std.Json(omit_empty: true, rename: "azureDisk") pub azure_disk: Option<kube.core.v1.AzureDiskVolumeSource> = .None,
+    /// azureFile represents an Azure File Service mount on the host and bind mount to the pod.
+    @std.Json(omit_empty: true, rename: "azureFile") pub azure_file: Option<kube.core.v1.AzureFilePersistentVolumeSource> = .None,
+    /// capacity is the description of the persistent volume's resources and capacity.
+    @std.Json(omit_empty: true) pub capacity: Map<str, str> = Map.new(),
+    /// cephfs represents a Ceph FS mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub cephfs: Option<kube.core.v1.CephFSPersistentVolumeSource> = .None,
+    /// cinder represents a cinder volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true) pub cinder: Option<kube.core.v1.CinderPersistentVolumeSource> = .None,
+    /// claimRef is part of a bi-directional binding between PersistentVolume and
+    /// PersistentVolumeClaim.
+    @std.Json(omit_empty: true, rename: "claimRef") pub claim_ref: Option<kube.core.v1.ObjectReference> = .None,
+    /// csi represents storage that is handled by an external CSI driver.
+    @std.Json(omit_empty: true) pub csi: Option<kube.core.v1.CSIPersistentVolumeSource> = .None,
+    /// fc represents a Fibre Channel resource that is attached to a kubelet's host machine and
+    /// then exposed to the pod.
+    @std.Json(omit_empty: true) pub fc: Option<kube.core.v1.FCVolumeSource> = .None,
+    /// flexVolume represents a generic volume resource that is provisioned/attached using an exec
+    /// based plugin.
+    @std.Json(omit_empty: true, rename: "flexVolume") pub flex_volume: Option<kube.core.v1.FlexPersistentVolumeSource> = .None,
+    /// flocker represents a Flocker volume attached to a kubelet's host machine and exposed to the
+    /// pod for its usage.
+    @std.Json(omit_empty: true) pub flocker: Option<kube.core.v1.FlockerVolumeSource> = .None,
+    /// gcePersistentDisk represents a GCE Disk resource that is attached to a kubelet's host
+    /// machine and then exposed to the pod.
+    @std.Json(omit_empty: true, rename: "gcePersistentDisk") pub gce_persistent_disk: Option<kube.core.v1.GCEPersistentDiskVolumeSource> = .None,
+    /// glusterfs represents a Glusterfs volume that is attached to a host and exposed to the pod.
+    @std.Json(omit_empty: true) pub glusterfs: Option<kube.core.v1.GlusterfsPersistentVolumeSource> = .None,
+    /// hostPath represents a directory on the host.
+    @std.Json(omit_empty: true, rename: "hostPath") pub host_path: Option<kube.core.v1.HostPathVolumeSource> = .None,
+    /// iscsi represents an ISCSI Disk resource that is attached to a kubelet's host machine and
+    /// then exposed to the pod.
+    @std.Json(omit_empty: true) pub iscsi: Option<kube.core.v1.ISCSIPersistentVolumeSource> = .None,
+    /// local represents directly-attached storage with node affinity
+    @std.Json(omit_empty: true) pub local: Option<kube.core.v1.LocalVolumeSource> = .None,
+    /// mountOptions is the list of mount options, e.g. ["ro", "soft"].
+    @std.Json(omit_empty: true, rename: "mountOptions") pub mount_options: Vec<str> = [],
+    /// nfs represents an NFS mount on the host.
+    @std.Json(omit_empty: true) pub nfs: Option<kube.core.v1.NFSVolumeSource> = .None,
+    /// nodeAffinity defines constraints that limit what nodes this volume can be accessed from.
+    @std.Json(omit_empty: true, rename: "nodeAffinity") pub node_affinity: Option<kube.core.v1.VolumeNodeAffinity> = .None,
+    /// persistentVolumeReclaimPolicy defines what happens to a persistent volume when released
+    /// from its claim.
+    @std.Json(omit_empty: true, rename: "persistentVolumeReclaimPolicy") pub persistent_volume_reclaim_policy: Option<str> = .None,
+    /// photonPersistentDisk represents a PhotonController persistent disk attached and mounted on
+    /// kubelets host machine.
+    @std.Json(omit_empty: true, rename: "photonPersistentDisk") pub photon_persistent_disk: Option<kube.core.v1.PhotonPersistentDiskVolumeSource> = .None,
+    /// portworxVolume represents a portworx volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true, rename: "portworxVolume") pub portworx_volume: Option<kube.core.v1.PortworxVolumeSource> = .None,
+    /// quobyte represents a Quobyte mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub quobyte: Option<kube.core.v1.QuobyteVolumeSource> = .None,
+    /// rbd represents a Rados Block Device mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub rbd: Option<kube.core.v1.RBDPersistentVolumeSource> = .None,
+    /// scaleIO represents a ScaleIO persistent volume attached and mounted on Kubernetes nodes.
+    @std.Json(omit_empty: true, rename: "scaleIO") pub scale_io: Option<kube.core.v1.ScaleIOPersistentVolumeSource> = .None,
+    /// storageClassName is the name of StorageClass to which this persistent volume belongs.
+    @std.Json(omit_empty: true, rename: "storageClassName") pub storage_class_name: Option<str> = .None,
+    /// storageos represents a StorageOS volume that is attached to the kubelet's host machine and
+    /// mounted into the pod.
+    @std.Json(omit_empty: true) pub storageos: Option<kube.core.v1.StorageOSPersistentVolumeSource> = .None,
+    /// volumeAttributesClassName is the name of VolumeAttributesClass to which this persistent
+    /// volume belongs.
+    @std.Json(omit_empty: true, rename: "volumeAttributesClassName") pub volume_attributes_class_name: Option<str> = .None,
+    /// volumeMode defines if a volume is intended to be used with a formatted filesystem or to
+    /// remain in raw block state.
+    @std.Json(omit_empty: true, rename: "volumeMode") pub volume_mode: Option<str> = .None,
+    /// vsphereVolume represents a vSphere volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true, rename: "vsphereVolume") pub vsphere_volume: Option<kube.core.v1.VsphereVirtualDiskVolumeSource> = .None,
+}
+
+/// PersistentVolumeStatus is the current status of a persistent volume.
+@derive(std.Json, Eq)
+pub struct PersistentVolumeStatus {
+    /// lastPhaseTransitionTime is the time the phase transitioned from one to another and
+    /// automatically resets to current time everytime a volume phase transitions.
+    @std.Json(omit_empty: true, rename: "lastPhaseTransitionTime") pub last_phase_transition_time: Option<str> = .None,
+    /// message is a human-readable message indicating details about why the volume is in this
+    /// state.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// phase indicates if a volume is available, bound to a claim, or released by a claim.
+    @std.Json(omit_empty: true) pub phase: Option<str> = .None,
+    /// reason is a brief CamelCase string that describes any failure and is meant for machine
+    /// parsing and tidy display in the CLI.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// Represents a Photon Controller persistent disk resource.
+@derive(std.Json, Eq)
+pub struct PhotonPersistentDiskVolumeSource {
+    /// pdID is the ID that identifies Photon Controller persistent disk
+    @std.Json(rename: "pdID") pub pd_id: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+}
+
+/// Pod is a collection of containers that can run on a host.
+@derive(std.Json, Eq)
+pub struct Pod {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the specification of the desired behavior of the pod.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.PodSpec> = .None,
+    /// status is the most recently observed status of the pod.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.PodStatus> = .None,
+}
+
+impl kube.Object for Pod { fn metadata(x: Pod) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Pod {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Pod", plural: "pods", scope: .Namespaced }
+    }
+}
+
+/// Pod affinity is a group of inter pod affinity scheduling rules.
+@derive(std.Json, Eq)
+pub struct PodAffinity {
+    /// preferredDuringSchedulingIgnoredDuringExecution specifies that the scheduler will prefer to
+    /// schedule pods to nodes that satisfy the affinity expressions specified by this field, but
+    /// it may choose a node that violates one or more of the expressions.
+    @std.Json(omit_empty: true, rename: "preferredDuringSchedulingIgnoredDuringExecution") pub preferred_during_scheduling_ignored_during_execution: Vec<kube.core.v1.WeightedPodAffinityTerm> = [],
+    /// requiredDuringSchedulingIgnoredDuringExecution specifies that if the affinity requirements
+    /// specified by this field are not met at scheduling time, the pod will not be scheduled onto
+    /// the node.
+    @std.Json(omit_empty: true, rename: "requiredDuringSchedulingIgnoredDuringExecution") pub required_during_scheduling_ignored_during_execution: Vec<kube.core.v1.PodAffinityTerm> = [],
+}
+
+/// Defines a set of pods (namely those matching the labelSelector relative to the given
+/// namespace(s)) that this pod should be co-located (affinity) or not co-located
+/// (anti-affinity) with, where co-located is defined as running on a node whose value of the
+/// label with key <topologyKey> matches that of any node on which a pod of the set of pods is
+/// running
+@derive(std.Json, Eq)
+pub struct PodAffinityTerm {
+    /// topologyKey is the key of the node label that the system uses to denote such a topology
+    /// domain.
+    @std.Json(rename: "topologyKey") pub topology_key: str,
+    /// labelSelector is a label query over a set of resources, in this case pods.
+    @std.Json(omit_empty: true, rename: "labelSelector") pub label_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// matchLabelKeys is a set of pod label keys to select which pods will be taken into
+    /// consideration.
+    @std.Json(omit_empty: true, rename: "matchLabelKeys") pub match_label_keys: Vec<str> = [],
+    /// mismatchLabelKeys is a set of pod label keys to select which pods will be taken into
+    /// consideration.
+    @std.Json(omit_empty: true, rename: "mismatchLabelKeys") pub mismatch_label_keys: Vec<str> = [],
+    /// namespaceSelector is a label query over the set of namespaces that the term applies to.
+    @std.Json(omit_empty: true, rename: "namespaceSelector") pub namespace_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// namespaces specifies a static list of namespace names that the term applies to.
+    @std.Json(omit_empty: true) pub namespaces: Vec<str> = [],
+}
+
+/// Pod anti affinity is a group of inter pod anti affinity scheduling rules.
+@derive(std.Json, Eq)
+pub struct PodAntiAffinity {
+    /// preferredDuringSchedulingIgnoredDuringExecution specifies that the scheduler will prefer to
+    /// schedule pods to nodes that satisfy the anti-affinity expressions specified by this field,
+    /// but it may choose a node that violates one or more of the expressions.
+    @std.Json(omit_empty: true, rename: "preferredDuringSchedulingIgnoredDuringExecution") pub preferred_during_scheduling_ignored_during_execution: Vec<kube.core.v1.WeightedPodAffinityTerm> = [],
+    /// requiredDuringSchedulingIgnoredDuringExecution specifies that if the anti-affinity
+    /// requirements specified by this field are not met at scheduling time, the pod will not be
+    /// scheduled onto the node.
+    @std.Json(omit_empty: true, rename: "requiredDuringSchedulingIgnoredDuringExecution") pub required_during_scheduling_ignored_during_execution: Vec<kube.core.v1.PodAffinityTerm> = [],
+}
+
+/// PodCertificateProjection provides a private key and X.509 certificate in the pod
+/// filesystem.
+@derive(std.Json, Eq)
+pub struct PodCertificateProjection {
+    /// keyType is the type of keypair Kubelet will generate for the pod.
+    @std.Json(rename: "keyType") pub key_type: str,
+    /// signerName is the name of the signer.
+    @std.Json(rename: "signerName") pub signer_name: str,
+    /// certificateChainPath is the path to write the certificate chain at this path in the
+    /// projected volume.
+    @std.Json(omit_empty: true, rename: "certificateChainPath") pub certificate_chain_path: Option<str> = .None,
+    /// credentialBundlePath is the path to write the credential bundle at in the projected volume.
+    @std.Json(omit_empty: true, rename: "credentialBundlePath") pub credential_bundle_path: Option<str> = .None,
+    /// keyPath is the path to write the key at in the projected volume.
+    @std.Json(omit_empty: true, rename: "keyPath") pub key_path: Option<str> = .None,
+    /// maxExpirationSeconds is the maximum lifetime permitted for the certificate.
+    @std.Json(omit_empty: true, rename: "maxExpirationSeconds") pub max_expiration_seconds: Option<i64> = .None,
+    /// user is Optional: The owner UID of the created file.
+    @std.Json(omit_empty: true) pub user: Option<i64> = .None,
+    /// userAnnotations allow pod authors to pass additional information to the signer
+    /// implementation.
+    @std.Json(omit_empty: true, rename: "userAnnotations") pub user_annotations: Map<str, str> = Map.new(),
+}
+
+/// PodCondition contains details for the current condition of this pod.
+@derive(std.Json, Eq)
+pub struct PodCondition {
+    /// status is the status of the condition.
+    pub status: str,
+    /// type is the type of the condition.
+    @std.Json(rename: "type") pub type_: str,
+    /// lastProbeTime is the last time we probed the condition.
+    @std.Json(omit_empty: true, rename: "lastProbeTime") pub last_probe_time: Option<str> = .None,
+    /// lastTransitionTime is the last time the condition transitioned from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is a human-readable message indicating details about last transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// observedGeneration if set, this represents the .metadata.generation that the pod condition
+    /// was set based upon.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// reason is the unique, one-word, CamelCase reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+/// PodDNSConfig defines the DNS parameters of a pod in addition to those generated from
+/// DNSPolicy.
+@derive(std.Json, Eq)
+pub struct PodDNSConfig {
+    /// nameservers is a list of DNS name server IP addresses.
+    @std.Json(omit_empty: true) pub nameservers: Vec<str> = [],
+    /// options is a list of DNS resolver options.
+    @std.Json(omit_empty: true) pub options: Vec<kube.core.v1.PodDNSConfigOption> = [],
+    /// searches is a list of DNS search domains for host-name lookup.
+    @std.Json(omit_empty: true) pub searches: Vec<str> = [],
+}
+
+/// PodDNSConfigOption defines DNS resolver options of a pod.
+@derive(std.Json, Eq)
+pub struct PodDNSConfigOption {
+    /// name is this DNS resolver option's name.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// value is this DNS resolver option's value.
+    @std.Json(omit_empty: true) pub value: Option<str> = .None,
+}
+
+/// PodExtendedResourceClaimStatus is stored in the PodStatus for the extended resource
+/// requests backed by DRA.
+@derive(std.Json, Eq)
+pub struct PodExtendedResourceClaimStatus {
+    /// requestMappings identifies the mapping of <container, extended resource backed by DRA> to
+    /// device request in the generated ResourceClaim.
+    @std.Json(rename: "requestMappings") pub request_mappings: Vec<kube.core.v1.ContainerExtendedResourceRequest> = [],
+    /// resourceClaimName is the name of the ResourceClaim that was generated for the Pod in the
+    /// namespace of the Pod.
+    @std.Json(rename: "resourceClaimName") pub resource_claim_name: str,
+}
+
+/// PodIP represents a single IP address allocated to the pod.
+@derive(std.Json, Eq)
+pub struct PodIP {
+    /// ip is the IP address assigned to the pod
+    pub ip: str,
+}
+
+/// PodOS defines the OS parameters of a pod.
+@derive(std.Json, Eq)
+pub struct PodOS {
+    /// name is the name of the operating system.
+    pub name: str,
+}
+
+/// PodReadinessGate contains the reference to a pod condition
+@derive(std.Json, Eq)
+pub struct PodReadinessGate {
+    /// conditionType refers to a condition in the pod's condition list with matching type.
+    @std.Json(rename: "conditionType") pub condition_type: str,
+}
+
+/// PodResourceClaim references exactly one ResourceClaim, either directly or by naming a
+/// ResourceClaimTemplate which is then turned into a ResourceClaim for the pod.
+@derive(std.Json, Eq)
+pub struct PodResourceClaim {
+    /// name uniquely identifies this resource claim inside the pod.
+    pub name: str,
+    /// resourceClaimName is the name of a ResourceClaim object in the same namespace as this pod.
+    @std.Json(omit_empty: true, rename: "resourceClaimName") pub resource_claim_name: Option<str> = .None,
+    /// resourceClaimTemplateName is the name of a ResourceClaimTemplate object in the same
+    /// namespace as this pod.
+    @std.Json(omit_empty: true, rename: "resourceClaimTemplateName") pub resource_claim_template_name: Option<str> = .None,
+}
+
+/// PodResourceClaimStatus is stored in the PodStatus for each PodResourceClaim which
+/// references a ResourceClaimTemplate.
+@derive(std.Json, Eq)
+pub struct PodResourceClaimStatus {
+    /// name uniquely identifies this resource claim inside the pod.
+    pub name: str,
+    /// resourceClaimName is the name of the ResourceClaim that was generated for the Pod in the
+    /// namespace of the Pod.
+    @std.Json(omit_empty: true, rename: "resourceClaimName") pub resource_claim_name: Option<str> = .None,
+}
+
+/// PodSchedulingGate is associated to a Pod to guard its scheduling.
+@derive(std.Json, Eq)
+pub struct PodSchedulingGate {
+    /// name of the scheduling gate.
+    pub name: str,
+}
+
+/// PodSchedulingGroup identifies the runtime scheduling group instance that a Pod belongs to.
+@derive(std.Json, Eq)
+pub struct PodSchedulingGroup {
+    /// podGroupName specifies the name of the standalone PodGroup object that represents the
+    /// runtime instance of this group.
+    @std.Json(omit_empty: true, rename: "podGroupName") pub pod_group_name: Option<str> = .None,
+}
+
+/// PodSecurityContext holds pod-level security attributes and common container settings.
+@derive(std.Json, Eq)
+pub struct PodSecurityContext {
+    /// appArmorProfile is the AppArmor options to use by the containers in this pod.
+    @std.Json(omit_empty: true, rename: "appArmorProfile") pub app_armor_profile: Option<kube.core.v1.AppArmorProfile> = .None,
+    /// fsGroup is a special supplemental group that applies to all containers in a pod.
+    @std.Json(omit_empty: true, rename: "fsGroup") pub fs_group: Option<i64> = .None,
+    /// fsGroupChangePolicy defines behavior of changing ownership and permission of the volume
+    /// before being exposed inside Pod.
+    @std.Json(omit_empty: true, rename: "fsGroupChangePolicy") pub fs_group_change_policy: Option<str> = .None,
+    /// runAsGroup is the GID to run the entrypoint of the container process.
+    @std.Json(omit_empty: true, rename: "runAsGroup") pub run_as_group: Option<i64> = .None,
+    /// runAsNonRoot indicates that the container must run as a non-root user.
+    @std.Json(omit_empty: true, rename: "runAsNonRoot") pub run_as_non_root: Option<bool> = .None,
+    /// runAsUser is the UID to run the entrypoint of the container process.
+    @std.Json(omit_empty: true, rename: "runAsUser") pub run_as_user: Option<i64> = .None,
+    /// seLinuxChangePolicy defines how the container's SELinux label is applied to all volumes
+    /// used by the Pod.
+    @std.Json(omit_empty: true, rename: "seLinuxChangePolicy") pub se_linux_change_policy: Option<str> = .None,
+    /// seLinuxOptions is the SELinux context to be applied to all containers.
+    @std.Json(omit_empty: true, rename: "seLinuxOptions") pub se_linux_options: Option<kube.core.v1.SELinuxOptions> = .None,
+    /// seccompProfile is the seccomp options to use by the containers in this pod.
+    @std.Json(omit_empty: true, rename: "seccompProfile") pub seccomp_profile: Option<kube.core.v1.SeccompProfile> = .None,
+    /// supplementalGroups is a list of groups applied to the first process run in each container,
+    /// in addition to the container's primary GID and fsGroup (if specified).
+    @std.Json(omit_empty: true, rename: "supplementalGroups") pub supplemental_groups: Vec<i64> = [],
+    /// supplementalGroupsPolicy defines how supplemental groups of the first container processes
+    /// are calculated.
+    @std.Json(omit_empty: true, rename: "supplementalGroupsPolicy") pub supplemental_groups_policy: Option<str> = .None,
+    /// sysctls hold a list of namespaced sysctls used for the pod.
+    @std.Json(omit_empty: true) pub sysctls: Vec<kube.core.v1.Sysctl> = [],
+    /// windowsOptions is the Windows specific settings applied to all containers.
+    @std.Json(omit_empty: true, rename: "windowsOptions") pub windows_options: Option<kube.core.v1.WindowsSecurityContextOptions> = .None,
+}
+
+/// PodSpec is a description of a pod.
+@derive(std.Json, Eq)
+pub struct PodSpec {
+    /// containers is the list of containers belonging to the pod.
+    pub containers: Vec<kube.core.v1.Container> = [],
+    /// activeDeadlineSeconds is the optional duration in seconds the pod may be active on the node
+    /// relative to StartTime before the system will actively try to mark it failed and kill
+    /// associated containers.
+    @std.Json(omit_empty: true, rename: "activeDeadlineSeconds") pub active_deadline_seconds: Option<i64> = .None,
+    /// affinity specifies the pod's scheduling constraints
+    @std.Json(omit_empty: true) pub affinity: Option<kube.core.v1.Affinity> = .None,
+    /// automountServiceAccountToken indicates whether a service account token should be
+    /// automatically mounted.
+    @std.Json(omit_empty: true, rename: "automountServiceAccountToken") pub automount_service_account_token: Option<bool> = .None,
+    /// dnsConfig specifies the DNS parameters of a pod.
+    @std.Json(omit_empty: true, rename: "dnsConfig") pub dns_config: Option<kube.core.v1.PodDNSConfig> = .None,
+    /// dnsPolicy sets the DNS policy for the pod.
+    @std.Json(omit_empty: true, rename: "dnsPolicy") pub dns_policy: Option<str> = .None,
+    /// enableServiceLinks indicates whether information about services should be injected into
+    /// pod's environment variables, matching the syntax of Docker links.
+    @std.Json(omit_empty: true, rename: "enableServiceLinks") pub enable_service_links: Option<bool> = .None,
+    /// ephemeralContainers is the list of ephemeral containers run in this pod.
+    @std.Json(omit_empty: true, rename: "ephemeralContainers") pub ephemeral_containers: Vec<kube.core.v1.EphemeralContainer> = [],
+    /// evictionResponders reference responders that react to Evictions based on EvictionRequests.
+    @std.Json(omit_empty: true, rename: "evictionResponders") pub eviction_responders: Vec<kube.core.v1.EvictionResponder> = [],
+    /// hostAliases is an optional list of hosts and IPs that will be injected into the pod's hosts
+    /// file if specified.
+    @std.Json(omit_empty: true, rename: "hostAliases") pub host_aliases: Vec<kube.core.v1.HostAlias> = [],
+    /// hostIPC uses the host's ipc namespace.
+    @std.Json(omit_empty: true, rename: "hostIPC") pub host_ipc: Option<bool> = .None,
+    /// hostNetwork indicates that the pod should use the host's network namespace.
+    @std.Json(omit_empty: true, rename: "hostNetwork") pub host_network: Option<bool> = .None,
+    /// hostPID uses the host's pid namespace.
+    @std.Json(omit_empty: true, rename: "hostPID") pub host_pid: Option<bool> = .None,
+    /// hostUsers specifies whether to use the host's user namespace.
+    @std.Json(omit_empty: true, rename: "hostUsers") pub host_users: Option<bool> = .None,
+    /// hostname specifies the hostname of the Pod If not specified, the pod's hostname will be set
+    /// to a system-defined value.
+    @std.Json(omit_empty: true) pub hostname: Option<str> = .None,
+    /// hostnameOverride specifies an explicit override for the pod's hostname as perceived by the
+    /// pod.
+    @std.Json(omit_empty: true, rename: "hostnameOverride") pub hostname_override: Option<str> = .None,
+    /// imagePullSecrets is an optional list of references to secrets in the same namespace to use
+    /// for pulling any of the images used by this PodSpec.
+    @std.Json(omit_empty: true, rename: "imagePullSecrets") pub image_pull_secrets: Vec<kube.core.v1.LocalObjectReference> = [],
+    /// initContainers is the list of initialization containers belonging to the pod.
+    @std.Json(omit_empty: true, rename: "initContainers") pub init_containers: Vec<kube.core.v1.Container> = [],
+    /// nodeName indicates in which node this pod is scheduled.
+    @std.Json(omit_empty: true, rename: "nodeName") pub node_name: Option<str> = .None,
+    /// nodeSelector is a selector which must be true for the pod to fit on a node.
+    @std.Json(omit_empty: true, rename: "nodeSelector") pub node_selector: Map<str, str> = Map.new(),
+    /// os specifies the OS of the containers in the pod.
+    @std.Json(omit_empty: true) pub os: Option<kube.core.v1.PodOS> = .None,
+    /// overhead represents the resource overhead associated with running a pod for a given
+    /// RuntimeClass.
+    @std.Json(omit_empty: true) pub overhead: Map<str, str> = Map.new(),
+    /// podNetwork selects whether a non-hostNetwork pod is attached to the pod network.
+    @std.Json(omit_empty: true, rename: "podNetwork") pub pod_network: Option<str> = .None,
+    /// preemptionPolicy is the Policy for preempting pods with lower priority.
+    @std.Json(omit_empty: true, rename: "preemptionPolicy") pub preemption_policy: Option<str> = .None,
+    /// priority specifies the priority value.
+    @std.Json(omit_empty: true) pub priority: Option<i64> = .None,
+    /// priorityClassName if specified, indicates the pod's priority.
+    @std.Json(omit_empty: true, rename: "priorityClassName") pub priority_class_name: Option<str> = .None,
+    /// readinessGates if specified, all readiness gates will be evaluated for pod readiness.
+    @std.Json(omit_empty: true, rename: "readinessGates") pub readiness_gates: Vec<kube.core.v1.PodReadinessGate> = [],
+    /// resourceClaims defines which ResourceClaims must be allocated and reserved before the Pod
+    /// is allowed to start.
+    @std.Json(omit_empty: true, rename: "resourceClaims") pub resource_claims: Vec<kube.core.v1.PodResourceClaim> = [],
+    /// resources is the total amount of CPU and Memory resources required by all containers in the
+    /// pod.
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.ResourceRequirements> = .None,
+    /// restartPolicy is the restart policy for all containers within the pod.
+    @std.Json(omit_empty: true, rename: "restartPolicy") pub restart_policy: Option<str> = .None,
+    /// runtimeClassName refers to a RuntimeClass object in the node.k8s.io group, which should be
+    /// used to run this pod.
+    @std.Json(omit_empty: true, rename: "runtimeClassName") pub runtime_class_name: Option<str> = .None,
+    /// schedulerName specifies the scheduler to dispatch the pod.
+    @std.Json(omit_empty: true, rename: "schedulerName") pub scheduler_name: Option<str> = .None,
+    /// schedulingGates is an opaque list of values that if specified will block scheduling the
+    /// pod.
+    @std.Json(omit_empty: true, rename: "schedulingGates") pub scheduling_gates: Vec<kube.core.v1.PodSchedulingGate> = [],
+    /// schedulingGroup provides a reference to the immediate scheduling runtime grouping object
+    /// that this Pod belongs to.
+    @std.Json(omit_empty: true, rename: "schedulingGroup") pub scheduling_group: Option<kube.core.v1.PodSchedulingGroup> = .None,
+    /// securityContext holds pod-level security attributes and common container settings.
+    @std.Json(omit_empty: true, rename: "securityContext") pub security_context: Option<kube.core.v1.PodSecurityContext> = .None,
+    /// serviceAccount is a deprecated alias for ServiceAccountName.
+    @std.Json(omit_empty: true, rename: "serviceAccount") pub service_account: Option<str> = .None,
+    /// serviceAccountName is the name of the ServiceAccount to use to run this pod.
+    @std.Json(omit_empty: true, rename: "serviceAccountName") pub service_account_name: Option<str> = .None,
+    /// setHostnameAsFQDN if true the pod's hostname will be configured as the pod's FQDN, rather
+    /// than the leaf name (the default).
+    @std.Json(omit_empty: true, rename: "setHostnameAsFQDN") pub set_hostname_as_fqdn: Option<bool> = .None,
+    /// shareProcessNamespace indicates whether to share a single process namespace between all of
+    /// the containers in a pod.
+    @std.Json(omit_empty: true, rename: "shareProcessNamespace") pub share_process_namespace: Option<bool> = .None,
+    /// subdomain specifies the subdomain of the Pod.
+    @std.Json(omit_empty: true) pub subdomain: Option<str> = .None,
+    /// terminationGracePeriodSeconds is the optional duration in seconds the pod needs to
+    /// terminate gracefully.
+    @std.Json(omit_empty: true, rename: "terminationGracePeriodSeconds") pub termination_grace_period_seconds: Option<i64> = .None,
+    /// tolerations specifies the pod's tolerations.
+    @std.Json(omit_empty: true) pub tolerations: Vec<kube.core.v1.Toleration> = [],
+    /// topologySpreadConstraints describes how a group of pods ought to spread across topology
+    /// domains.
+    @std.Json(omit_empty: true, rename: "topologySpreadConstraints") pub topology_spread_constraints: Vec<kube.core.v1.TopologySpreadConstraint> = [],
+    /// volumes is the list of volumes that can be mounted by containers belonging to the pod.
+    @std.Json(omit_empty: true) pub volumes: Vec<kube.core.v1.Volume> = [],
+}
+
+/// PodStatus represents information about the status of a pod.
+@derive(std.Json, Eq)
+pub struct PodStatus {
+    /// AllocatedResources is the total requests allocated for this pod by the node, including
+    /// pod.spec.overhead.
+    @std.Json(omit_empty: true, rename: "allocatedResources") pub allocated_resources: Map<str, str> = Map.new(),
+    /// Current service state of pod.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.core.v1.PodCondition> = [],
+    /// Statuses of containers in this pod.
+    @std.Json(omit_empty: true, rename: "containerStatuses") pub container_statuses: Vec<kube.core.v1.ContainerStatus> = [],
+    /// Statuses for any ephemeral containers that have run in this pod.
+    @std.Json(omit_empty: true, rename: "ephemeralContainerStatuses") pub ephemeral_container_statuses: Vec<kube.core.v1.ContainerStatus> = [],
+    /// Status of extended resource claim backed by DRA.
+    @std.Json(omit_empty: true, rename: "extendedResourceClaimStatus") pub extended_resource_claim_status: Option<kube.core.v1.PodExtendedResourceClaimStatus> = .None,
+    /// extraNodeAllocatableResources lists node allocatable resources that the pod and its
+    /// containers use in addition to their spec, for example for the devices allocated to the
+    /// pod's DRA claims.
+    @std.Json(omit_empty: true, rename: "extraNodeAllocatableResources") pub extra_node_allocatable_resources: Vec<kube.core.v1.ExtraNodeAllocatableResource> = [],
+    /// hostIP holds the IP address of the host to which the pod is assigned.
+    @std.Json(omit_empty: true, rename: "hostIP") pub host_ip: Option<str> = .None,
+    /// hostIPs holds the IP addresses allocated to the host.
+    @std.Json(omit_empty: true, rename: "hostIPs") pub host_ips: Vec<kube.core.v1.HostIP> = [],
+    /// Statuses of init containers in this pod.
+    @std.Json(omit_empty: true, rename: "initContainerStatuses") pub init_container_statuses: Vec<kube.core.v1.ContainerStatus> = [],
+    /// A human readable message indicating details about why the pod is in this condition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// nominatedNodeName is set only when this pod preempts other pods on the node, but it cannot
+    /// be scheduled right away as preemption victims receive their graceful termination periods.
+    @std.Json(omit_empty: true, rename: "nominatedNodeName") pub nominated_node_name: Option<str> = .None,
+    /// If set, this represents the .metadata.generation that the pod status was set based upon.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+    /// The phase of a Pod is a simple, high-level summary of where the Pod is in its lifecycle.
+    @std.Json(omit_empty: true) pub phase: Option<str> = .None,
+    /// podIP address allocated to the pod.
+    @std.Json(omit_empty: true, rename: "podIP") pub pod_ip: Option<str> = .None,
+    /// podIPs holds the IP addresses allocated to the pod.
+    @std.Json(omit_empty: true, rename: "podIPs") pub pod_ips: Vec<kube.core.v1.PodIP> = [],
+    /// The Quality of Service (QOS) classification assigned to the pod based on resource
+    /// requirements See PodQOSClass type for available QOS classes More info:
+    /// https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/#quality-of-service-classes
+    @std.Json(omit_empty: true, rename: "qosClass") pub qos_class: Option<str> = .None,
+    /// A brief CamelCase message indicating details about why the pod is in this state.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// Status of resources resize desired for pod's containers.
+    @std.Json(omit_empty: true) pub resize: Option<str> = .None,
+    /// Status of resource claims.
+    @std.Json(omit_empty: true, rename: "resourceClaimStatuses") pub resource_claim_statuses: Vec<kube.core.v1.PodResourceClaimStatus> = [],
+    /// Resources represents the compute resource requests and limits that have been applied at the
+    /// pod level if pod-level requests or limits are set in PodSpec.Resources, plus
+    /// pod.spec.overhead if specified (for limits, only added to non-zero limits; kubelets prior
+    /// to v1.38 may omit overhead from memory and hugepages requests when set in
+    /// PodSpec.Resources).
+    @std.Json(omit_empty: true) pub resources: Option<kube.core.v1.ResourceRequirements> = .None,
+    /// RFC 3339 date and time at which the object was acknowledged by the Kubelet.
+    @std.Json(omit_empty: true, rename: "startTime") pub start_time: Option<str> = .None,
+    /// VolumeStatuses contains the status of individual volumes used by this pod.
+    @std.Json(omit_empty: true, rename: "volumeStatuses") pub volume_statuses: Vec<kube.core.v1.PodVolumeStatus> = [],
+}
+
+/// PodTemplateSpec describes the data a pod should have when created from a template
+@derive(std.Json, Eq)
+pub struct PodTemplateSpec {
+    /// metadata is the standard object's metadata.
+    @std.Json(omit_empty: true) pub metadata: Option<kube.ObjectMeta> = .None,
+    /// spec is the specification of the desired behavior of the pod.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.PodSpec> = .None,
+}
+
+/// PodVolumeStatus represents the status of an individual volume used by a pod.
+@derive(std.Json, Eq)
+pub struct PodVolumeStatus {
+    /// name matches an entry in pod.spec.volumes, or the name of a dynamically removed volume that
+    /// is still unmounting on the node.
+    pub name: str,
+    /// healthStatus contains health reported by the CSI node plugin for this volume on the pod's
+    /// node.
+    @std.Json(omit_empty: true, rename: "healthStatus") pub health_status: Option<kube.core.v1.VolumeHealthStatus> = .None,
+    /// hostPhase represents the host-level preparation phase of the volume: Pending, HostMounted,
+    /// Unmounting.
+    @std.Json(omit_empty: true, rename: "hostPhase") pub host_phase: Option<str> = .None,
+}
+
+/// PortStatus represents the error condition of a service port
+@derive(std.Json, Eq)
+pub struct PortStatus {
+    /// port is the port number of the service port of which status is recorded here
+    pub port: i64,
+    /// protocol is the protocol of the service port of which status is recorded here The supported
+    /// values are: "TCP", "UDP", "SCTP"
+    pub protocol: str,
+    /// error is to record the problem with the service port The format of the error shall comply
+    /// with the following rules: - built-in error values shall be specified in this file and those
+    /// shall use CamelCase names - cloud provider specific error values must have names that
+    /// comply with the format foo.example.com/CamelCase.
+    @std.Json(omit_empty: true) pub error: Option<str> = .None,
+}
+
+/// PortworxVolumeSource represents a Portworx volume resource.
+@derive(std.Json, Eq)
+pub struct PortworxVolumeSource {
+    /// volumeID uniquely identifies a Portworx volume
+    @std.Json(rename: "volumeID") pub volume_id: str,
+    /// fsType represents the filesystem type to mount Must be a filesystem type supported by the
+    /// host operating system.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+}
+
+/// An empty preferred scheduling term matches all objects with implicit weight 0 (i.e. it's a
+/// no-op).
+@derive(std.Json, Eq)
+pub struct PreferredSchedulingTerm {
+    /// preference is a node selector term, associated with the corresponding weight.
+    pub preference: kube.core.v1.NodeSelectorTerm,
+    /// weight is the weight associated with matching the corresponding nodeSelectorTerm, in the
+    /// range 1-100.
+    pub weight: i64,
+}
+
+/// Probe describes a health check to be performed against a container to determine whether it
+/// is alive or ready to receive traffic.
+@derive(std.Json, Eq)
+pub struct Probe {
+    /// exec specifies a command to execute in the container.
+    @std.Json(omit_empty: true) pub exec: Option<kube.core.v1.ExecAction> = .None,
+    /// failureThreshold is the minimum consecutive failures for the probe to be considered failed
+    /// after having succeeded.
+    @std.Json(omit_empty: true, rename: "failureThreshold") pub failure_threshold: Option<i64> = .None,
+    /// grpc specifies a GRPC HealthCheckRequest.
+    @std.Json(omit_empty: true) pub grpc: Option<kube.core.v1.GRPCAction> = .None,
+    /// httpGet specifies an HTTP GET request to perform.
+    @std.Json(omit_empty: true, rename: "httpGet") pub http_get: Option<kube.core.v1.HTTPGetAction> = .None,
+    /// initialDelaySeconds is the number of seconds after the container has started before
+    /// liveness probes are initiated.
+    @std.Json(omit_empty: true, rename: "initialDelaySeconds") pub initial_delay_seconds: Option<i64> = .None,
+    /// periodSeconds is how often (in seconds) to perform the probe.
+    @std.Json(omit_empty: true, rename: "periodSeconds") pub period_seconds: Option<i64> = .None,
+    /// successThreshold is the minimum consecutive successes for the probe to be considered
+    /// successful after having failed.
+    @std.Json(omit_empty: true, rename: "successThreshold") pub success_threshold: Option<i64> = .None,
+    /// tcpSocket specifies a connection to a TCP port.
+    @std.Json(omit_empty: true, rename: "tcpSocket") pub tcp_socket: Option<kube.core.v1.TCPSocketAction> = .None,
+    /// terminationGracePeriodSeconds is the optional duration in seconds the pod needs to
+    /// terminate gracefully upon probe failure.
+    @std.Json(omit_empty: true, rename: "terminationGracePeriodSeconds") pub termination_grace_period_seconds: Option<i64> = .None,
+    /// timeoutSeconds is the number of seconds after which the probe times out.
+    @std.Json(omit_empty: true, rename: "timeoutSeconds") pub timeout_seconds: Option<i64> = .None,
+}
+
+/// Represents a projected volume source
+@derive(std.Json, Eq)
+pub struct ProjectedVolumeSource {
+    /// defaultMode are the mode bits used to set permissions on created files by default.
+    @std.Json(omit_empty: true, rename: "defaultMode") pub default_mode: Option<i64> = .None,
+    /// defaultUser is Optional: The owner UID of the created files by default.
+    @std.Json(omit_empty: true, rename: "defaultUser") pub default_user: Option<i64> = .None,
+    /// sources is the list of volume projections.
+    @std.Json(omit_empty: true) pub sources: Vec<kube.core.v1.VolumeProjection> = [],
+}
+
+/// Represents a Quobyte mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct QuobyteVolumeSource {
+    /// registry represents a single or multiple Quobyte Registry services specified as a string as
+    /// host:port pair (multiple entries are separated with commas) which acts as the central
+    /// registry for volumes
+    pub registry: str,
+    /// volume is a string that references an already created Quobyte volume by name.
+    pub volume: str,
+    /// group to map volume access to Default is no group
+    @std.Json(omit_empty: true) pub group: Option<str> = .None,
+    /// readOnly here will force the Quobyte volume to be mounted with read-only permissions.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// tenant owning the given Quobyte volume in the Backend Used with dynamically provisioned
+    /// Quobyte volumes, value is set by the plugin
+    @std.Json(omit_empty: true) pub tenant: Option<str> = .None,
+    /// user to map volume access to Defaults to serivceaccount user
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// Represents a Rados Block Device mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct RBDPersistentVolumeSource {
+    /// image is the rados image name.
+    pub image: str,
+    /// monitors is a collection of Ceph monitors.
+    pub monitors: Vec<str> = [],
+    /// fsType is the filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// keyring is the path to key ring for RBDUser.
+    @std.Json(omit_empty: true) pub keyring: Option<str> = .None,
+    /// pool is the rados pool name.
+    @std.Json(omit_empty: true) pub pool: Option<str> = .None,
+    /// readOnly here will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is name of the authentication secret for RBDUser.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// user is the rados user name.
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// Represents a Rados Block Device mount that lasts the lifetime of a pod.
+@derive(std.Json, Eq)
+pub struct RBDVolumeSource {
+    /// image is the rados image name.
+    pub image: str,
+    /// monitors is a collection of Ceph monitors.
+    pub monitors: Vec<str> = [],
+    /// fsType is the filesystem type of the volume that you want to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// keyring is the path to key ring for RBDUser.
+    @std.Json(omit_empty: true) pub keyring: Option<str> = .None,
+    /// pool is the rados pool name.
+    @std.Json(omit_empty: true) pub pool: Option<str> = .None,
+    /// readOnly here will force the ReadOnly setting in VolumeMounts.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef is name of the authentication secret for RBDUser.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+    /// user is the rados user name.
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// ResourceClaim references one entry in PodSpec.ResourceClaims.
+@derive(std.Json, Eq)
+pub struct ResourceClaim {
+    /// name must match the name of one entry in pod.spec.resourceClaims of the Pod where this
+    /// field is used.
+    pub name: str,
+    /// request is the name chosen for a request in the referenced claim.
+    @std.Json(omit_empty: true) pub request: Option<str> = .None,
+}
+
+/// ResourceFieldSelector represents container resources (cpu, memory) and their output format
+@derive(std.Json, Eq)
+pub struct ResourceFieldSelector {
+    /// resource is the resource to select
+    pub resource: str,
+    /// containerName is the name of the container: required for volumes, optional for env vars
+    @std.Json(omit_empty: true, rename: "containerName") pub container_name: Option<str> = .None,
+    /// divisor optionally indicates how the resource from the container should be scaled.
+    @std.Json(omit_empty: true) pub divisor: Option<str> = .None,
+}
+
+/// ResourceHealth represents the health of a resource.
+@derive(std.Json, Eq)
+pub struct ResourceHealth {
+    /// resourceID is the unique identifier of the resource.
+    @std.Json(rename: "resourceID") pub resource_id: str,
+    /// health of the resource.
+    @std.Json(omit_empty: true) pub health: Option<str> = .None,
+    /// message provides human-readable context for Health (e.g. "ECC error count exceeded
+    /// threshold").
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+}
+
+/// ResourceQuota sets aggregate quota restrictions enforced per namespace
+@derive(std.Json, Eq)
+pub struct ResourceQuota {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the desired quota.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.ResourceQuotaSpec> = .None,
+    /// status defines the actual enforced quota and its current usage.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.ResourceQuotaStatus> = .None,
+}
+
+impl kube.Object for ResourceQuota { fn metadata(x: ResourceQuota) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ResourceQuota {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "ResourceQuota", plural: "resourcequotas", scope: .Namespaced }
+    }
+}
+
+/// ResourceQuotaSpec defines the desired hard limits to enforce for Quota.
+@derive(std.Json, Eq)
+pub struct ResourceQuotaSpec {
+    /// hard is the set of desired hard limits for each named resource.
+    @std.Json(omit_empty: true) pub hard: Map<str, str> = Map.new(),
+    /// scopeSelector is also a collection of filters like scopes that must match each object
+    /// tracked by a quota but expressed using ScopeSelectorOperator in combination with possible
+    /// values.
+    @std.Json(omit_empty: true, rename: "scopeSelector") pub scope_selector: Option<kube.core.v1.ScopeSelector> = .None,
+    /// scopes is a collection of filters that must match each object tracked by a quota.
+    @std.Json(omit_empty: true) pub scopes: Vec<str> = [],
+}
+
+/// ResourceQuotaStatus defines the enforced hard limits and observed use.
+@derive(std.Json, Eq)
+pub struct ResourceQuotaStatus {
+    /// hard is the set of enforced hard limits for each named resource.
+    @std.Json(omit_empty: true) pub hard: Map<str, str> = Map.new(),
+    /// used is the current observed total usage of the resource in the namespace.
+    @std.Json(omit_empty: true) pub used: Map<str, str> = Map.new(),
+}
+
+/// ResourceRequirements describes the compute resource requirements.
+@derive(std.Json, Eq)
+pub struct ResourceRequirements {
+    /// claims lists the names of resources, defined in spec.resourceClaims, that are used by this
+    /// container.
+    @std.Json(omit_empty: true) pub claims: Vec<kube.core.v1.ResourceClaim> = [],
+    /// limits describes the maximum amount of compute resources allowed.
+    @std.Json(omit_empty: true) pub limits: Map<str, str> = Map.new(),
+    /// requests describes the minimum amount of compute resources required.
+    @std.Json(omit_empty: true) pub requests: Map<str, str> = Map.new(),
+}
+
+/// ResourceStatus represents the status of a single resource allocated to a Pod.
+@derive(std.Json, Eq)
+pub struct ResourceStatus {
+    /// name of the resource.
+    pub name: str,
+    /// resources is the list of unique resources health.
+    @std.Json(omit_empty: true) pub resources: Vec<kube.core.v1.ResourceHealth> = [],
+}
+
+/// SELinuxOptions are the labels to be applied to the container
+@derive(std.Json, Eq)
+pub struct SELinuxOptions {
+    /// level is SELinux level label that applies to the container.
+    @std.Json(omit_empty: true) pub level: Option<str> = .None,
+    /// role is a SELinux role label that applies to the container.
+    @std.Json(omit_empty: true) pub role: Option<str> = .None,
+    /// type is a SELinux type label that applies to the container.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+    /// user is a SELinux user label that applies to the container.
+    @std.Json(omit_empty: true) pub user: Option<str> = .None,
+}
+
+/// ScaleIOPersistentVolumeSource represents a persistent ScaleIO volume
+@derive(std.Json, Eq)
+pub struct ScaleIOPersistentVolumeSource {
+    /// gateway is the host address of the ScaleIO API Gateway.
+    pub gateway: str,
+    /// system is the name of the storage system as configured in ScaleIO.
+    pub system: str,
+    /// volumeName is the name of a volume already created in the ScaleIO system that is associated
+    /// with this volume source.
+    @std.Json(rename: "volumeName") pub volume_name: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// protectionDomain is the name of the ScaleIO Protection Domain for the configured storage.
+    @std.Json(omit_empty: true, rename: "protectionDomain") pub protection_domain: Option<str> = .None,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef references to the secret for ScaleIO user and other sensitive information.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.SecretReference> = .None,
+    /// sslEnabled is the flag to enable/disable SSL communication with Gateway, default false
+    @std.Json(omit_empty: true, rename: "sslEnabled") pub ssl_enabled: Option<bool> = .None,
+    /// storageMode indicates whether the storage for a volume should be ThickProvisioned or
+    /// ThinProvisioned.
+    @std.Json(omit_empty: true, rename: "storageMode") pub storage_mode: Option<str> = .None,
+    /// storagePool is the ScaleIO Storage Pool associated with the protection domain.
+    @std.Json(omit_empty: true, rename: "storagePool") pub storage_pool: Option<str> = .None,
+}
+
+/// ScaleIOVolumeSource represents a persistent ScaleIO volume
+@derive(std.Json, Eq)
+pub struct ScaleIOVolumeSource {
+    /// gateway is the host address of the ScaleIO API Gateway.
+    pub gateway: str,
+    /// system is the name of the storage system as configured in ScaleIO.
+    pub system: str,
+    /// volumeName is the name of a volume already created in the ScaleIO system that is associated
+    /// with this volume source.
+    @std.Json(rename: "volumeName") pub volume_name: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// protectionDomain is the name of the ScaleIO Protection Domain for the configured storage.
+    @std.Json(omit_empty: true, rename: "protectionDomain") pub protection_domain: Option<str> = .None,
+    /// readOnly Defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef references to the secret for ScaleIO user and other sensitive information.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+    /// sslEnabled Flag enable/disable SSL communication with Gateway, default false
+    @std.Json(omit_empty: true, rename: "sslEnabled") pub ssl_enabled: Option<bool> = .None,
+    /// storageMode indicates whether the storage for a volume should be ThickProvisioned or
+    /// ThinProvisioned.
+    @std.Json(omit_empty: true, rename: "storageMode") pub storage_mode: Option<str> = .None,
+    /// storagePool is the ScaleIO Storage Pool associated with the protection domain.
+    @std.Json(omit_empty: true, rename: "storagePool") pub storage_pool: Option<str> = .None,
+}
+
+/// A scope selector represents the AND of the selectors represented by the scoped-resource
+/// selector requirements.
+@derive(std.Json, Eq)
+pub struct ScopeSelector {
+    /// matchExpressions is a list of scope selector requirements by scope of the resources.
+    @std.Json(omit_empty: true, rename: "matchExpressions") pub match_expressions: Vec<kube.core.v1.ScopedResourceSelectorRequirement> = [],
+}
+
+/// A scoped-resource selector requirement is a selector that contains values, a scope name,
+/// and an operator that relates the scope name and values.
+@derive(std.Json, Eq)
+pub struct ScopedResourceSelectorRequirement {
+    /// operator represents a scope's relationship to a set of values.
+    pub operator: str,
+    /// scopeName is the name of the scope that the selector applies to.
+    @std.Json(rename: "scopeName") pub scope_name: str,
+    /// values is an array of string values.
+    @std.Json(omit_empty: true) pub values: Vec<str> = [],
+}
+
+/// SeccompProfile defines a pod/container's seccomp profile settings.
+@derive(std.Json, Eq)
+pub struct SeccompProfile {
+    /// type indicates which kind of seccomp profile will be applied.
+    @std.Json(rename: "type") pub type_: str,
+    /// localhostProfile indicates a profile defined in a file on the node should be used.
+    @std.Json(omit_empty: true, rename: "localhostProfile") pub localhost_profile: Option<str> = .None,
+    /// oci specifies a seccomp profile stored as an artifact in an OCI registry.
+    @std.Json(omit_empty: true) pub oci: Option<kube.core.v1.SecurityProfileOCI> = .None,
+}
+
+/// Secret holds secret data of a certain type.
+@derive(std.Json, Eq)
+pub struct Secret {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// data contains the secret data.
+    @std.Json(omit_empty: true) pub data: Map<str, str> = Map.new(),
+    /// immutable if set to true, ensures that data stored in the Secret cannot be updated (only
+    /// object metadata can be modified).
+    @std.Json(omit_empty: true) pub immutable: Option<bool> = .None,
+    /// stringData allows specifying non-binary secret data in string form.
+    @std.Json(omit_empty: true, rename: "stringData") pub string_data: Map<str, str> = Map.new(),
+    /// type is used to facilitate programmatic handling of secret data.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+impl kube.Object for Secret { fn metadata(x: Secret) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Secret {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Secret", plural: "secrets", scope: .Namespaced }
+    }
+}
+
+/// SecretEnvSource selects a Secret to populate the environment variables with.
+@derive(std.Json, Eq)
+pub struct SecretEnvSource {
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specifies whether the Secret must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// SecretKeySelector selects a key of a Secret.
+@derive(std.Json, Eq)
+pub struct SecretKeySelector {
+    /// key is the key of the secret to select from.
+    pub key: str,
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional specifies whether the Secret or its key must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// Adapts a secret into a projected volume.
+@derive(std.Json, Eq)
+pub struct SecretProjection {
+    /// items if unspecified, each key-value pair in the Data field of the referenced Secret will
+    /// be projected into the volume as a file whose name is the key and content is the value.
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.KeyToPath> = [],
+    /// name of the referent.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// optional field specify whether the Secret or its key must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+}
+
+/// SecretReference represents a Secret Reference.
+@derive(std.Json, Eq)
+pub struct SecretReference {
+    /// name is unique within a namespace to reference a secret resource.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// namespace defines the space within which the secret name must be unique.
+    @std.Json(omit_empty: true, rename: "namespace") pub namespace_: Option<str> = .None,
+}
+
+/// Adapts a Secret into a volume.
+@derive(std.Json, Eq)
+pub struct SecretVolumeSource {
+    /// defaultMode is Optional: mode bits used to set permissions on created files by default.
+    @std.Json(omit_empty: true, rename: "defaultMode") pub default_mode: Option<i64> = .None,
+    /// defaultUser is Optional: The owner UID of the created files by default.
+    @std.Json(omit_empty: true, rename: "defaultUser") pub default_user: Option<i64> = .None,
+    /// items If unspecified, each key-value pair in the Data field of the referenced Secret will
+    /// be projected into the volume as a file whose name is the key and content is the value.
+    @std.Json(omit_empty: true) pub items: Vec<kube.core.v1.KeyToPath> = [],
+    /// optional field specify whether the Secret or its keys must be defined
+    @std.Json(omit_empty: true) pub optional: Option<bool> = .None,
+    /// secretName is the name of the secret in the pod's namespace to use.
+    @std.Json(omit_empty: true, rename: "secretName") pub secret_name: Option<str> = .None,
+}
+
+/// SecurityContext holds security configuration that will be applied to a container.
+@derive(std.Json, Eq)
+pub struct SecurityContext {
+    /// allowPrivilegeEscalation controls whether a process can gain more privileges than its
+    /// parent process.
+    @std.Json(omit_empty: true, rename: "allowPrivilegeEscalation") pub allow_privilege_escalation: Option<bool> = .None,
+    /// appArmorProfile is the AppArmor options to use by this container.
+    @std.Json(omit_empty: true, rename: "appArmorProfile") pub app_armor_profile: Option<kube.core.v1.AppArmorProfile> = .None,
+    /// capabilities is the capabilities to add/drop when running containers.
+    @std.Json(omit_empty: true) pub capabilities: Option<kube.core.v1.Capabilities> = .None,
+    /// cgroupOptions holds the cgroup options for this container.
+    @std.Json(omit_empty: true, rename: "cgroupOptions") pub cgroup_options: Option<kube.core.v1.CgroupOptions> = .None,
+    /// privileged indicates whether to run container in privileged mode.
+    @std.Json(omit_empty: true) pub privileged: Option<bool> = .None,
+    /// procMount denotes the type of proc mount to use for the containers.
+    @std.Json(omit_empty: true, rename: "procMount") pub proc_mount: Option<str> = .None,
+    /// readOnlyRootFilesystem indicates whether this container has a read-only root filesystem.
+    @std.Json(omit_empty: true, rename: "readOnlyRootFilesystem") pub read_only_root_filesystem: Option<bool> = .None,
+    /// runAsGroup is the GID to run the entrypoint of the container process.
+    @std.Json(omit_empty: true, rename: "runAsGroup") pub run_as_group: Option<i64> = .None,
+    /// runAsNonRoot indicates that the container must run as a non-root user.
+    @std.Json(omit_empty: true, rename: "runAsNonRoot") pub run_as_non_root: Option<bool> = .None,
+    /// runAsUser is the UID to run the entrypoint of the container process.
+    @std.Json(omit_empty: true, rename: "runAsUser") pub run_as_user: Option<i64> = .None,
+    /// seLinuxOptions is the SELinux context to be applied to the container.
+    @std.Json(omit_empty: true, rename: "seLinuxOptions") pub se_linux_options: Option<kube.core.v1.SELinuxOptions> = .None,
+    /// seccompProfile is the seccomp options to use by this container.
+    @std.Json(omit_empty: true, rename: "seccompProfile") pub seccomp_profile: Option<kube.core.v1.SeccompProfile> = .None,
+    /// windowsOptions is the Windows specific settings applied to all containers.
+    @std.Json(omit_empty: true, rename: "windowsOptions") pub windows_options: Option<kube.core.v1.WindowsSecurityContextOptions> = .None,
+}
+
+/// SecurityProfileOCI references a security profile stored as an artifact in an OCI registry,
+/// with an optional base profile.
+@derive(std.Json, Eq)
+pub struct SecurityProfileOCI {
+    /// ref is the OCI reference of the profile.
+    pub ref: str,
+    /// baseProfile optionally specifies the base profile that the container runtime merges with
+    /// the OCI profile.
+    @std.Json(omit_empty: true, rename: "baseProfile") pub base_profile: Option<kube.core.v1.SecurityProfileOCIBase> = .None,
+}
+
+/// SecurityProfileOCIBase specifies the base profile of an OCI security profile.
+@derive(std.Json, Eq)
+pub struct SecurityProfileOCIBase {
+    /// type indicates which kind of base profile will be applied.
+    @std.Json(rename: "type") pub type_: str,
+    /// localhostProfile indicates a base profile defined in a file on the node should be used.
+    @std.Json(omit_empty: true, rename: "localhostProfile") pub localhost_profile: Option<str> = .None,
+}
+
+/// Service is a named abstraction of software service (for example, mysql) consisting of local
+/// port (for example 3306) that the proxy listens on, and the selector that determines which
+/// pods will answer requests sent through the proxy.
+@derive(std.Json, Eq)
+pub struct Service {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec defines the behavior of a service.
+    @std.Json(omit_empty: true) pub spec: Option<kube.core.v1.ServiceSpec> = .None,
+    /// status is the most recently observed status of the service.
+    @std.Json(omit_empty: true) pub status: Option<kube.core.v1.ServiceStatus> = .None,
+}
+
+impl kube.Object for Service { fn metadata(x: Service) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Service {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Service", plural: "services", scope: .Namespaced }
+    }
+}
+
+/// ServiceAccount binds together: * a name, understood by users, and perhaps by peripheral
+/// systems, for an identity * a principal that can be authenticated and authorized * a set of
+/// secrets
+@derive(std.Json, Eq)
+pub struct ServiceAccount {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// automountServiceAccountToken indicates whether pods running as this service account should
+    /// have an API token automatically mounted.
+    @std.Json(omit_empty: true, rename: "automountServiceAccountToken") pub automount_service_account_token: Option<bool> = .None,
+    /// imagePullSecrets is a list of references to secrets in the same namespace to use for
+    /// pulling any images in pods that reference this ServiceAccount.
+    @std.Json(omit_empty: true, rename: "imagePullSecrets") pub image_pull_secrets: Vec<kube.core.v1.LocalObjectReference> = [],
+    /// secrets is a list of the secrets in the same namespace that pods running using this
+    /// ServiceAccount are allowed to use.
+    @std.Json(omit_empty: true) pub secrets: Vec<kube.core.v1.ObjectReference> = [],
+}
+
+impl kube.Object for ServiceAccount { fn metadata(x: ServiceAccount) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ServiceAccount {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "ServiceAccount", plural: "serviceaccounts", scope: .Namespaced }
+    }
+}
+
+/// ServiceAccountTokenProjection represents a projected service account token volume.
+@derive(std.Json, Eq)
+pub struct ServiceAccountTokenProjection {
+    /// path is the path relative to the mount point of the file to project the token into.
+    pub path: str,
+    /// audience is the intended audience of the token.
+    @std.Json(omit_empty: true) pub audience: Option<str> = .None,
+    /// expirationSeconds is the requested duration of validity of the service account token.
+    @std.Json(omit_empty: true, rename: "expirationSeconds") pub expiration_seconds: Option<i64> = .None,
+    /// user is Optional: The owner UID of the created file.
+    @std.Json(omit_empty: true) pub user: Option<i64> = .None,
+}
+
+/// ServicePort contains information on service's port.
+@derive(std.Json, Eq)
+pub struct ServicePort {
+    /// port is the port that will be exposed by this service.
+    pub port: i64,
+    /// appProtocol is the application protocol for this port.
+    @std.Json(omit_empty: true, rename: "appProtocol") pub app_protocol: Option<str> = .None,
+    /// name is the name of this port within the service.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// nodePort is the port on each node on which this service is exposed when type is NodePort or
+    /// LoadBalancer.
+    @std.Json(omit_empty: true, rename: "nodePort") pub node_port: Option<i64> = .None,
+    /// protocol is the IP protocol for this port.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+    /// targetPort is the number or name of the port to access on the pods targeted by the service.
+    @std.Json(omit_empty: true, rename: "targetPort") pub target_port: Option<kube.IntOrString> = .None,
+}
+
+/// ServiceSpec describes the attributes that a user creates on a service.
+@derive(std.Json, Eq)
+pub struct ServiceSpec {
+    /// allocateLoadBalancerNodePorts defines if NodePorts will be automatically allocated for
+    /// services with type LoadBalancer.
+    @std.Json(omit_empty: true, rename: "allocateLoadBalancerNodePorts") pub allocate_load_balancer_node_ports: Option<bool> = .None,
+    /// clusterIP is the IP address of the service and is usually assigned randomly.
+    @std.Json(omit_empty: true, rename: "clusterIP") pub cluster_ip: Option<str> = .None,
+    /// clusterIPs is a list of IP addresses assigned to this service, and are usually assigned
+    /// randomly.
+    @std.Json(omit_empty: true, rename: "clusterIPs") pub cluster_ips: Vec<str> = [],
+    /// externalIPs is a list of IP addresses for which nodes in the cluster will also accept
+    /// traffic for this service.
+    @std.Json(omit_empty: true, rename: "externalIPs") pub external_ips: Vec<str> = [],
+    /// externalName is the external reference that discovery mechanisms will return as an alias
+    /// for this service (e.g. a DNS CNAME record).
+    @std.Json(omit_empty: true, rename: "externalName") pub external_name: Option<str> = .None,
+    /// externalTrafficPolicy describes how nodes distribute service traffic they receive on one of
+    /// the Service's "externally-facing" addresses (NodePorts, ExternalIPs, and LoadBalancer IPs).
+    @std.Json(omit_empty: true, rename: "externalTrafficPolicy") pub external_traffic_policy: Option<str> = .None,
+    /// healthCheckNodePort specifies the healthcheck nodePort for the service.
+    @std.Json(omit_empty: true, rename: "healthCheckNodePort") pub health_check_node_port: Option<i64> = .None,
+    /// internalTrafficPolicy describes how nodes distribute service traffic they receive on the
+    /// ClusterIP.
+    @std.Json(omit_empty: true, rename: "internalTrafficPolicy") pub internal_traffic_policy: Option<str> = .None,
+    /// ipFamilies is a list of IP families (e.g. IPv4, IPv6) assigned to this service.
+    @std.Json(omit_empty: true, rename: "ipFamilies") pub ip_families: Vec<str> = [],
+    /// ipFamilyPolicy represents the dual-stack-ness requested or required by this Service.
+    @std.Json(omit_empty: true, rename: "ipFamilyPolicy") pub ip_family_policy: Option<str> = .None,
+    /// loadBalancerClass is the class of the load balancer implementation this Service belongs to.
+    @std.Json(omit_empty: true, rename: "loadBalancerClass") pub load_balancer_class: Option<str> = .None,
+    /// loadBalancerIP only applies to Service Type: LoadBalancer.
+    @std.Json(omit_empty: true, rename: "loadBalancerIP") pub load_balancer_ip: Option<str> = .None,
+    /// loadBalancerSourceRanges If specified and supported by the platform, this will restrict
+    /// traffic through the cloud-provider load-balancer will be restricted to the specified client
+    /// IPs.
+    @std.Json(omit_empty: true, rename: "loadBalancerSourceRanges") pub load_balancer_source_ranges: Vec<str> = [],
+    /// ports is the list of ports that are exposed by this service.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.core.v1.ServicePort> = [],
+    /// publishNotReadyAddresses indicates that any agent which deals with endpoints for this
+    /// Service should disregard any indications of ready/not-ready.
+    @std.Json(omit_empty: true, rename: "publishNotReadyAddresses") pub publish_not_ready_addresses: Option<bool> = .None,
+    /// selector routes service traffic to pods with label keys and values matching this selector.
+    @std.Json(omit_empty: true) pub selector: Map<str, str> = Map.new(),
+    /// sessionAffinity supports "ClientIP" and "None".
+    @std.Json(omit_empty: true, rename: "sessionAffinity") pub session_affinity: Option<str> = .None,
+    /// sessionAffinityConfig contains the configurations of session affinity.
+    @std.Json(omit_empty: true, rename: "sessionAffinityConfig") pub session_affinity_config: Option<kube.core.v1.SessionAffinityConfig> = .None,
+    /// trafficDistribution offers a way to express preferences for how traffic is distributed to
+    /// Service endpoints.
+    @std.Json(omit_empty: true, rename: "trafficDistribution") pub traffic_distribution: Option<str> = .None,
+    /// type determines how the Service is exposed.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// ServiceStatus represents the current status of a service.
+@derive(std.Json, Eq)
+pub struct ServiceStatus {
+    /// Current service state
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.meta.v1.Condition> = [],
+    /// LoadBalancer contains the current status of the load-balancer, if one is present.
+    @std.Json(omit_empty: true, rename: "loadBalancer") pub load_balancer: Option<kube.core.v1.LoadBalancerStatus> = .None,
+}
+
+/// SessionAffinityConfig represents the configurations of session affinity.
+@derive(std.Json, Eq)
+pub struct SessionAffinityConfig {
+    /// clientIP contains the configurations of Client IP based session affinity.
+    @std.Json(omit_empty: true, rename: "clientIP") pub client_ip: Option<kube.core.v1.ClientIPConfig> = .None,
+}
+
+/// SleepAction describes a "sleep" action.
+@derive(std.Json, Eq)
+pub struct SleepAction {
+    /// seconds is the number of seconds to sleep.
+    pub seconds: i64,
+}
+
+/// Represents a StorageOS persistent volume resource.
+@derive(std.Json, Eq)
+pub struct StorageOSPersistentVolumeSource {
+    /// volumeName is the human-readable name of the StorageOS volume.
+    @std.Json(rename: "volumeName") pub volume_name: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef specifies the secret to use for obtaining the StorageOS API credentials.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.ObjectReference> = .None,
+    /// volumeNamespace specifies the scope of the volume within StorageOS.
+    @std.Json(omit_empty: true, rename: "volumeNamespace") pub volume_namespace: Option<str> = .None,
+}
+
+/// Represents a StorageOS persistent volume resource.
+@derive(std.Json, Eq)
+pub struct StorageOSVolumeSource {
+    /// volumeName is the human-readable name of the StorageOS volume.
+    @std.Json(rename: "volumeName") pub volume_name: str,
+    /// fsType is the filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// readOnly defaults to false (read/write).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// secretRef specifies the secret to use for obtaining the StorageOS API credentials.
+    @std.Json(omit_empty: true, rename: "secretRef") pub secret_ref: Option<kube.core.v1.LocalObjectReference> = .None,
+    /// volumeNamespace specifies the scope of the volume within StorageOS.
+    @std.Json(omit_empty: true, rename: "volumeNamespace") pub volume_namespace: Option<str> = .None,
+}
+
+/// Sysctl defines a kernel parameter to be set
+@derive(std.Json, Eq)
+pub struct Sysctl {
+    /// name of a property to set
+    pub name: str,
+    /// value of a property to set
+    pub value: str,
+}
+
+/// TCPSocketAction describes an action based on opening a socket
+@derive(std.Json, Eq)
+pub struct TCPSocketAction {
+    /// port is the number or name of the port to access on the container.
+    pub port: kube.IntOrString,
+    /// host is the optional host name to connect to, defaults to the pod IP.
+    @std.Json(omit_empty: true) pub host: Option<str> = .None,
+}
+
+/// The node this Taint is attached to has the "effect" on any pod that does not tolerate the
+/// Taint.
+@derive(std.Json, Eq)
+pub struct Taint {
+    /// effect is the effect of the taint on pods that do not tolerate the taint.
+    pub effect: str,
+    /// key is the taint key to be applied to a node.
+    pub key: str,
+    /// timeAdded represents the time at which the taint was added.
+    @std.Json(omit_empty: true, rename: "timeAdded") pub time_added: Option<str> = .None,
+    /// value is the taint value corresponding to the taint key.
+    @std.Json(omit_empty: true) pub value: Option<str> = .None,
+}
+
+/// The pod this Toleration is attached to tolerates any taint that matches the triple
+/// <key,value,effect> using the matching operator <operator>.
+@derive(std.Json, Eq)
+pub struct Toleration {
+    /// effect indicates the taint effect to match.
+    @std.Json(omit_empty: true) pub effect: Option<str> = .None,
+    /// key is the taint key that the toleration applies to.
+    @std.Json(omit_empty: true) pub key: Option<str> = .None,
+    /// operator represents a key's relationship to the value.
+    @std.Json(omit_empty: true) pub operator: Option<str> = .None,
+    /// tolerationSeconds represents the period of time the toleration (which must be of effect
+    /// NoExecute, otherwise this field is ignored) tolerates the taint.
+    @std.Json(omit_empty: true, rename: "tolerationSeconds") pub toleration_seconds: Option<i64> = .None,
+    /// value is the taint value the toleration matches to.
+    @std.Json(omit_empty: true) pub value: Option<str> = .None,
+}
+
+/// A topology selector requirement is a selector that matches given label.
+@derive(std.Json, Eq)
+pub struct TopologySelectorLabelRequirement {
+    /// key is the label key that the selector applies to.
+    pub key: str,
+    /// values is an array of string values.
+    pub values: Vec<str> = [],
+}
+
+/// A topology selector term represents the result of label queries.
+@derive(std.Json, Eq)
+pub struct TopologySelectorTerm {
+    /// matchLabelExpressions is a list of topology selector requirements by labels.
+    @std.Json(omit_empty: true, rename: "matchLabelExpressions") pub match_label_expressions: Vec<kube.core.v1.TopologySelectorLabelRequirement> = [],
+}
+
+/// TopologySpreadConstraint specifies how to spread matching pods among the given topology.
+@derive(std.Json, Eq)
+pub struct TopologySpreadConstraint {
+    /// maxSkew describes the degree to which pods may be unevenly distributed.
+    @std.Json(rename: "maxSkew") pub max_skew: i64,
+    /// topologyKey is the key of node labels.
+    @std.Json(rename: "topologyKey") pub topology_key: str,
+    /// whenUnsatisfiable indicates how to deal with a pod if it doesn't satisfy the spread
+    /// constraint.
+    @std.Json(rename: "whenUnsatisfiable") pub when_unsatisfiable: str,
+    /// labelSelector is used to find matching pods.
+    @std.Json(omit_empty: true, rename: "labelSelector") pub label_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// matchLabelKeys is a set of pod label keys to select the pods over which spreading will be
+    /// calculated.
+    @std.Json(omit_empty: true, rename: "matchLabelKeys") pub match_label_keys: Vec<str> = [],
+    /// minDomains indicates a minimum number of eligible domains.
+    @std.Json(omit_empty: true, rename: "minDomains") pub min_domains: Option<i64> = .None,
+    /// nodeAffinityPolicy indicates how we will treat Pod's nodeAffinity/nodeSelector when
+    /// calculating pod topology spread skew.
+    @std.Json(omit_empty: true, rename: "nodeAffinityPolicy") pub node_affinity_policy: Option<str> = .None,
+    /// nodeTaintsPolicy indicates how we will treat node taints when calculating pod topology
+    /// spread skew.
+    @std.Json(omit_empty: true, rename: "nodeTaintsPolicy") pub node_taints_policy: Option<str> = .None,
+}
+
+/// TypedLocalObjectReference contains enough information to let you locate the typed
+/// referenced object inside the same namespace.
+@derive(std.Json, Eq)
+pub struct TypedLocalObjectReference {
+    /// kind is the type of resource being referenced
+    pub kind: str,
+    /// name is the name of resource being referenced
+    pub name: str,
+    /// apiGroup is the group for the resource being referenced.
+    @std.Json(omit_empty: true, rename: "apiGroup") pub api_group: Option<str> = .None,
+}
+
+/// TypedObjectReference contains enough information to let you locate the typed referenced
+/// object
+@derive(std.Json, Eq)
+pub struct TypedObjectReference {
+    /// kind is the type of resource being referenced
+    pub kind: str,
+    /// name is the name of resource being referenced
+    pub name: str,
+    /// apiGroup is the group for the resource being referenced.
+    @std.Json(omit_empty: true, rename: "apiGroup") pub api_group: Option<str> = .None,
+    /// namespace is the namespace of resource being referenced Note that when a namespace is
+    /// specified, a gateway.networking.k8s.io/ReferenceGrant object is required in the referent
+    /// namespace to allow that namespace's owner to accept the reference.
+    @std.Json(omit_empty: true, rename: "namespace") pub namespace_: Option<str> = .None,
+}
+
+/// Volume represents a named volume in a pod that may be accessed by any container in the pod.
+@derive(std.Json, Eq)
+pub struct Volume {
+    /// name of the volume.
+    pub name: str,
+    /// awsElasticBlockStore represents an AWS Disk resource that is attached to a kubelet's host
+    /// machine and then exposed to the pod.
+    @std.Json(omit_empty: true, rename: "awsElasticBlockStore") pub aws_elastic_block_store: Option<kube.core.v1.AWSElasticBlockStoreVolumeSource> = .None,
+    /// azureDisk represents an Azure Data Disk mount on the host and bind mount to the pod.
+    @std.Json(omit_empty: true, rename: "azureDisk") pub azure_disk: Option<kube.core.v1.AzureDiskVolumeSource> = .None,
+    /// azureFile represents an Azure File Service mount on the host and bind mount to the pod.
+    @std.Json(omit_empty: true, rename: "azureFile") pub azure_file: Option<kube.core.v1.AzureFileVolumeSource> = .None,
+    /// cephfs represents a Ceph FS mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub cephfs: Option<kube.core.v1.CephFSVolumeSource> = .None,
+    /// cinder represents a cinder volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true) pub cinder: Option<kube.core.v1.CinderVolumeSource> = .None,
+    /// configMap represents a configMap that should populate this volume
+    @std.Json(omit_empty: true, rename: "configMap") pub config_map: Option<kube.core.v1.ConfigMapVolumeSource> = .None,
+    /// csi (Container Storage Interface) represents ephemeral storage that is handled by certain
+    /// external CSI drivers.
+    @std.Json(omit_empty: true) pub csi: Option<kube.core.v1.CSIVolumeSource> = .None,
+    /// downwardAPI represents downward API about the pod that should populate this volume
+    @std.Json(omit_empty: true, rename: "downwardAPI") pub downward_api: Option<kube.core.v1.DownwardAPIVolumeSource> = .None,
+    /// emptyDir represents a temporary directory that shares a pod's lifetime.
+    @std.Json(omit_empty: true, rename: "emptyDir") pub empty_dir: Option<kube.core.v1.EmptyDirVolumeSource> = .None,
+    /// ephemeral represents a volume that is handled by a cluster storage driver.
+    @std.Json(omit_empty: true) pub ephemeral: Option<kube.core.v1.EphemeralVolumeSource> = .None,
+    /// fc represents a Fibre Channel resource that is attached to a kubelet's host machine and
+    /// then exposed to the pod.
+    @std.Json(omit_empty: true) pub fc: Option<kube.core.v1.FCVolumeSource> = .None,
+    /// flexVolume represents a generic volume resource that is provisioned/attached using an exec
+    /// based plugin.
+    @std.Json(omit_empty: true, rename: "flexVolume") pub flex_volume: Option<kube.core.v1.FlexVolumeSource> = .None,
+    /// flocker represents a Flocker volume attached to a kubelet's host machine.
+    @std.Json(omit_empty: true) pub flocker: Option<kube.core.v1.FlockerVolumeSource> = .None,
+    /// gcePersistentDisk represents a GCE Disk resource that is attached to a kubelet's host
+    /// machine and then exposed to the pod.
+    @std.Json(omit_empty: true, rename: "gcePersistentDisk") pub gce_persistent_disk: Option<kube.core.v1.GCEPersistentDiskVolumeSource> = .None,
+    /// gitRepo represents a git repository at a particular revision.
+    @std.Json(omit_empty: true, rename: "gitRepo") pub git_repo: Option<kube.core.v1.GitRepoVolumeSource> = .None,
+    /// glusterfs represents a Glusterfs mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub glusterfs: Option<kube.core.v1.GlusterfsVolumeSource> = .None,
+    /// hostPath represents a pre-existing file or directory on the host machine that is directly
+    /// exposed to the container.
+    @std.Json(omit_empty: true, rename: "hostPath") pub host_path: Option<kube.core.v1.HostPathVolumeSource> = .None,
+    /// image represents an OCI object (a container image or artifact) pulled and mounted on the
+    /// kubelet's host machine.
+    @std.Json(omit_empty: true) pub image: Option<kube.core.v1.ImageVolumeSource> = .None,
+    /// iscsi represents an ISCSI Disk resource that is attached to a kubelet's host machine and
+    /// then exposed to the pod.
+    @std.Json(omit_empty: true) pub iscsi: Option<kube.core.v1.ISCSIVolumeSource> = .None,
+    /// nfs represents an NFS mount on the host that shares a pod's lifetime More info:
+    /// https://kubernetes.io/docs/concepts/storage/volumes#nfs
+    @std.Json(omit_empty: true) pub nfs: Option<kube.core.v1.NFSVolumeSource> = .None,
+    /// persistentVolumeClaim represents a reference to a PersistentVolumeClaim in the same
+    /// namespace.
+    @std.Json(omit_empty: true, rename: "persistentVolumeClaim") pub persistent_volume_claim: Option<kube.core.v1.PersistentVolumeClaimVolumeSource> = .None,
+    /// photonPersistentDisk represents a PhotonController persistent disk attached and mounted on
+    /// kubelets host machine.
+    @std.Json(omit_empty: true, rename: "photonPersistentDisk") pub photon_persistent_disk: Option<kube.core.v1.PhotonPersistentDiskVolumeSource> = .None,
+    /// portworxVolume represents a portworx volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true, rename: "portworxVolume") pub portworx_volume: Option<kube.core.v1.PortworxVolumeSource> = .None,
+    /// projected items for all in one resources secrets, configmaps, and downward API
+    @std.Json(omit_empty: true) pub projected: Option<kube.core.v1.ProjectedVolumeSource> = .None,
+    /// quobyte represents a Quobyte mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub quobyte: Option<kube.core.v1.QuobyteVolumeSource> = .None,
+    /// rbd represents a Rados Block Device mount on the host that shares a pod's lifetime.
+    @std.Json(omit_empty: true) pub rbd: Option<kube.core.v1.RBDVolumeSource> = .None,
+    /// scaleIO represents a ScaleIO persistent volume attached and mounted on Kubernetes nodes.
+    @std.Json(omit_empty: true, rename: "scaleIO") pub scale_io: Option<kube.core.v1.ScaleIOVolumeSource> = .None,
+    /// secret represents a secret that should populate this volume.
+    @std.Json(omit_empty: true) pub secret: Option<kube.core.v1.SecretVolumeSource> = .None,
+    /// storageos represents a StorageOS volume attached and mounted on Kubernetes nodes.
+    @std.Json(omit_empty: true) pub storageos: Option<kube.core.v1.StorageOSVolumeSource> = .None,
+    /// vsphereVolume represents a vSphere volume attached and mounted on kubelets host machine.
+    @std.Json(omit_empty: true, rename: "vsphereVolume") pub vsphere_volume: Option<kube.core.v1.VsphereVirtualDiskVolumeSource> = .None,
+}
+
+/// volumeDevice describes a mapping of a raw block device within a container.
+@derive(std.Json, Eq)
+pub struct VolumeDevice {
+    /// devicePath is the path inside of the container that the device will be mapped to.
+    @std.Json(rename: "devicePath") pub device_path: str,
+    /// name must match the name of a persistentVolumeClaim in the pod
+    pub name: str,
+}
+
+/// VolumeHealthCondition represents a health condition reported for a volume.
+@derive(std.Json, Eq)
+pub struct VolumeHealthCondition {
+    /// reason is a brief CamelCase machine-parseable reason.
+    pub reason: str,
+    /// status is the machine-parseable health category.
+    pub status: str,
+    /// message is a human-readable description.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+}
+
+/// VolumeHealthStatus contains health information for a volume reported by a CSI controller or
+/// node plugin.
+@derive(std.Json, Eq)
+pub struct VolumeHealthStatus {
+    /// healthConditions is the set of health conditions reported by a CSI plugin.
+    @std.Json(omit_empty: true, rename: "healthConditions") pub health_conditions: Vec<kube.core.v1.VolumeHealthCondition> = [],
+    /// lastTransitionTime is when the current set of (status, reason) pairs first appeared.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+}
+
+/// VolumeMount describes a mounting of a Volume within a container.
+@derive(std.Json, Eq)
+pub struct VolumeMount {
+    /// mountPath is the path within the container at which the volume should be mounted.
+    @std.Json(rename: "mountPath") pub mount_path: str,
+    /// name must match the Name of a Volume.
+    pub name: str,
+    /// bindMountOptions is the list of additional bind mount options to apply when mounting this
+    /// volume into the container.
+    @std.Json(omit_empty: true, rename: "bindMountOptions") pub bind_mount_options: Vec<str> = [],
+    /// mountPropagation determines how mounts are propagated from the host to container and the
+    /// other way around.
+    @std.Json(omit_empty: true, rename: "mountPropagation") pub mount_propagation: Option<str> = .None,
+    /// readOnly mounted read-only if true, read-write otherwise (false or unspecified).
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// recursiveReadOnly specifies whether read-only mounts should be handled recursively.
+    @std.Json(omit_empty: true, rename: "recursiveReadOnly") pub recursive_read_only: Option<str> = .None,
+    /// subPath is the path within the volume from which the container's volume should be mounted.
+    @std.Json(omit_empty: true, rename: "subPath") pub sub_path: Option<str> = .None,
+    /// subPathExpr is the expanded path within the volume from which the container's volume should
+    /// be mounted.
+    @std.Json(omit_empty: true, rename: "subPathExpr") pub sub_path_expr: Option<str> = .None,
+}
+
+/// VolumeMountStatus shows status of volume mounts.
+@derive(std.Json, Eq)
+pub struct VolumeMountStatus {
+    /// mountPath corresponds to the original VolumeMount.
+    @std.Json(rename: "mountPath") pub mount_path: str,
+    /// name corresponds to the name of the original VolumeMount.
+    pub name: str,
+    /// readOnly corresponds to the original VolumeMount.
+    @std.Json(omit_empty: true, rename: "readOnly") pub read_only: Option<bool> = .None,
+    /// recursiveReadOnly must be set to Disabled, Enabled, or unspecified (for non-readonly
+    /// mounts).
+    @std.Json(omit_empty: true, rename: "recursiveReadOnly") pub recursive_read_only: Option<str> = .None,
+    /// volumeStatus represents volume-type-specific status about the mounted volume.
+    @std.Json(omit_empty: true, rename: "volumeStatus") pub volume_status: Option<kube.core.v1.VolumeStatus> = .None,
+}
+
+/// VolumeNodeAffinity defines constraints that limit what nodes this volume can be accessed
+/// from.
+@derive(std.Json, Eq)
+pub struct VolumeNodeAffinity {
+    /// required specifies hard node constraints that must be met.
+    pub required: kube.core.v1.NodeSelector,
+}
+
+/// Projection that may be projected along with other supported volume types.
+@derive(std.Json, Eq)
+pub struct VolumeProjection {
+    /// clusterTrustBundle allows a pod to access the `.spec.trustBundle` field of
+    /// ClusterTrustBundle objects in an auto-updating file.
+    @std.Json(omit_empty: true, rename: "clusterTrustBundle") pub cluster_trust_bundle: Option<kube.core.v1.ClusterTrustBundleProjection> = .None,
+    /// configMap information about the configMap data to project
+    @std.Json(omit_empty: true, rename: "configMap") pub config_map: Option<kube.core.v1.ConfigMapProjection> = .None,
+    /// downwardAPI information about the downwardAPI data to project
+    @std.Json(omit_empty: true, rename: "downwardAPI") pub downward_api: Option<kube.core.v1.DownwardAPIProjection> = .None,
+    /// podCertificate projects an auto-rotating credential bundle (private key and certificate
+    /// chain) that the pod can use either as a TLS client or server.
+    @std.Json(omit_empty: true, rename: "podCertificate") pub pod_certificate: Option<kube.core.v1.PodCertificateProjection> = .None,
+    /// secret information about the secret data to project
+    @std.Json(omit_empty: true) pub secret: Option<kube.core.v1.SecretProjection> = .None,
+    /// serviceAccountToken is information about the serviceAccountToken data to project
+    @std.Json(omit_empty: true, rename: "serviceAccountToken") pub service_account_token: Option<kube.core.v1.ServiceAccountTokenProjection> = .None,
+}
+
+/// VolumeResourceRequirements describes the storage resource requirements for a volume.
+@derive(std.Json, Eq)
+pub struct VolumeResourceRequirements {
+    /// limits describes the maximum amount of compute resources allowed.
+    @std.Json(omit_empty: true) pub limits: Map<str, str> = Map.new(),
+    /// requests describes the minimum amount of compute resources required.
+    @std.Json(omit_empty: true) pub requests: Map<str, str> = Map.new(),
+}
+
+/// VolumeStatus represents the status of a mounted volume.
+@derive(std.Json, Eq)
+pub struct VolumeStatus {
+    /// image represents an OCI object (a container image or artifact) pulled and mounted on the
+    /// kubelet's host machine.
+    @std.Json(omit_empty: true) pub image: Option<kube.core.v1.ImageVolumeStatus> = .None,
+}
+
+/// Represents a vSphere volume resource.
+@derive(std.Json, Eq)
+pub struct VsphereVirtualDiskVolumeSource {
+    /// volumePath is the path that identifies vSphere volume vmdk
+    @std.Json(rename: "volumePath") pub volume_path: str,
+    /// fsType is filesystem type to mount.
+    @std.Json(omit_empty: true, rename: "fsType") pub fs_type: Option<str> = .None,
+    /// storagePolicyID is the storage Policy Based Management (SPBM) profile ID associated with
+    /// the StoragePolicyName.
+    @std.Json(omit_empty: true, rename: "storagePolicyID") pub storage_policy_id: Option<str> = .None,
+    /// storagePolicyName is the storage Policy Based Management (SPBM) profile name.
+    @std.Json(omit_empty: true, rename: "storagePolicyName") pub storage_policy_name: Option<str> = .None,
+}
+
+/// The weights of all of the matched WeightedPodAffinityTerm fields are added per-node to find
+/// the most preferred node(s)
+@derive(std.Json, Eq)
+pub struct WeightedPodAffinityTerm {
+    /// podAffinityTerm is a pod affinity term, associated with the corresponding weight.
+    @std.Json(rename: "podAffinityTerm") pub pod_affinity_term: kube.core.v1.PodAffinityTerm,
+    /// weight associated with matching the corresponding podAffinityTerm, in the range 1-100.
+    pub weight: i64,
+}
+
+/// WindowsSecurityContextOptions contain Windows-specific options and credentials.
+@derive(std.Json, Eq)
+pub struct WindowsSecurityContextOptions {
+    /// gmsaCredentialSpec is where the GMSA admission webhook
+    /// (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the GMSA
+    /// credential spec named by the GMSACredentialSpecName field.
+    @std.Json(omit_empty: true, rename: "gmsaCredentialSpec") pub gmsa_credential_spec: Option<str> = .None,
+    /// gmsaCredentialSpecName is the name of the GMSA credential spec to use.
+    @std.Json(omit_empty: true, rename: "gmsaCredentialSpecName") pub gmsa_credential_spec_name: Option<str> = .None,
+    /// hostProcess determines if a container should be run as a 'Host Process' container.
+    @std.Json(omit_empty: true, rename: "hostProcess") pub host_process: Option<bool> = .None,
+    /// runAsUserName is the UserName in Windows to run the entrypoint of the container process.
+    @std.Json(omit_empty: true, rename: "runAsUserName") pub run_as_user_name: Option<str> = .None,
+}

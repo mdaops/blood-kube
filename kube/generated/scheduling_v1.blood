@@ -1,0 +1,59 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.scheduling.v1
+
+/// WorkloadPodGroupDisruptionMode defines how individual pods within a group can be disrupted.
+@derive(std.Json, Eq)
+pub struct WorkloadPodGroupDisruptionMode {
+    /// all specifies that all pods in the group must be disrupted together.
+    @std.Json(omit_empty: true, rename: "all") pub all_: Option<kube.Json> = .None,
+    /// single specifies that pods can be disrupted independently from each other.
+    @std.Json(omit_empty: true) pub single: Option<kube.Json> = .None,
+}
+
+/// WorkloadPodGroupGangSchedulingPolicy defines the parameters for gang (all-or-nothing)
+/// scheduling.
+@derive(std.Json, Eq)
+pub struct WorkloadPodGroupGangSchedulingPolicy {
+    /// minCount is the minimum number of pods that must be scheduled at the same time for the
+    /// scheduler to admit the entire group.
+    @std.Json(omit_empty: true, rename: "minCount") pub min_count: Option<i64> = .None,
+}
+
+/// WorkloadPodGroupResourceClaim references a dynamic resource claim that is shared across
+/// pods in the group.
+@derive(std.Json, Eq)
+pub struct WorkloadPodGroupResourceClaim {
+    /// name uniquely identifies this resource claim inside the group.
+    pub name: str,
+    /// resourceClaimName is the name of a ResourceClaim object in the same namespace.
+    @std.Json(omit_empty: true, rename: "resourceClaimName") pub resource_claim_name: Option<str> = .None,
+    /// resourceClaimTemplateName is the name of a ResourceClaimTemplate object in the same
+    /// namespace.
+    @std.Json(omit_empty: true, rename: "resourceClaimTemplateName") pub resource_claim_template_name: Option<str> = .None,
+}
+
+/// WorkloadPodGroupSchedulingConstraints defines leaf-level scheduling constraints, such as
+/// topology.
+@derive(std.Json, Eq)
+pub struct WorkloadPodGroupSchedulingConstraints {
+    /// topology specifies desired topological placements for all pods within the pod group.
+    @std.Json(omit_empty: true) pub topology: Vec<kube.scheduling.v1.WorkloadTopologyConstraint> = [],
+}
+
+/// WorkloadPodGroupSchedulingPolicy defines the scheduling policy for a group of pods managed
+/// by a workload controller.
+@derive(std.Json, Eq)
+pub struct WorkloadPodGroupSchedulingPolicy {
+    /// basic specifies that standard, pod-by-pod Kubernetes scheduling behavior should be used.
+    @std.Json(omit_empty: true) pub basic: Option<kube.Json> = .None,
+    /// gang specifies all-or-nothing scheduling semantics.
+    @std.Json(omit_empty: true) pub gang: Option<kube.scheduling.v1.WorkloadPodGroupGangSchedulingPolicy> = .None,
+}
+
+/// WorkloadTopologyConstraint defines a topology constraint for a group of pods managed by a
+/// workload controller.
+@derive(std.Json, Eq)
+pub struct WorkloadTopologyConstraint {
+    /// key specifies the key of the node label representing the topology domain.
+    pub key: str,
+}

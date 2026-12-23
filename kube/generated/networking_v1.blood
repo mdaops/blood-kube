@@ -1,0 +1,267 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.networking.v1
+
+/// HTTPIngressPath associates a path with a backend.
+@derive(std.Json, Eq)
+pub struct HTTPIngressPath {
+    /// backend defines the referenced service endpoint to which the traffic will be forwarded to.
+    pub backend: kube.networking.v1.IngressBackend,
+    /// pathType determines the interpretation of the path matching.
+    @std.Json(rename: "pathType") pub path_type: str,
+    /// path is matched against the path of an incoming request.
+    @std.Json(omit_empty: true) pub path: Option<str> = .None,
+}
+
+/// HTTPIngressRuleValue is a list of http selectors pointing to backends.
+@derive(std.Json, Eq)
+pub struct HTTPIngressRuleValue {
+    /// paths is a collection of paths that map requests to backends.
+    pub paths: Vec<kube.networking.v1.HTTPIngressPath> = [],
+}
+
+/// IPBlock describes a particular CIDR (Ex.
+@derive(std.Json, Eq)
+pub struct IPBlock {
+    /// cidr is a string representing the IPBlock Valid examples are "192.168.1.0/24" or
+    /// "2001:db8::/64"
+    pub cidr: str,
+    /// except is a slice of CIDRs that should not be included within an IPBlock Valid examples are
+    /// "192.168.1.0/24" or "2001:db8::/64" Except values will be rejected if they are outside the
+    /// cidr range
+    @std.Json(omit_empty: true) pub except: Vec<str> = [],
+}
+
+/// Ingress is a collection of rules that allow inbound connections to reach the endpoints
+/// defined by a backend.
+@derive(std.Json, Eq)
+pub struct Ingress {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the desired state of the Ingress.
+    @std.Json(omit_empty: true) pub spec: Option<kube.networking.v1.IngressSpec> = .None,
+    /// status is the current state of the Ingress.
+    @std.Json(omit_empty: true) pub status: Option<kube.networking.v1.IngressStatus> = .None,
+}
+
+impl kube.Object for Ingress { fn metadata(x: Ingress) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Ingress {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "networking.k8s.io", version: "v1", kind: "Ingress", plural: "ingresses", scope: .Namespaced }
+    }
+}
+
+/// IngressBackend describes all endpoints for a given service and port.
+@derive(std.Json, Eq)
+pub struct IngressBackend {
+    /// resource is an ObjectRef to another Kubernetes resource in the namespace of the Ingress
+    /// object.
+    @std.Json(omit_empty: true) pub resource: Option<kube.core.v1.TypedLocalObjectReference> = .None,
+    /// service references a service as a backend.
+    @std.Json(omit_empty: true, rename: "service") pub service_: Option<kube.networking.v1.IngressServiceBackend> = .None,
+}
+
+/// IngressClass represents the class of the Ingress, referenced by the Ingress Spec.
+@derive(std.Json, Eq)
+pub struct IngressClass {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the desired state of the IngressClass.
+    pub spec: kube.networking.v1.IngressClassSpec,
+}
+
+impl kube.Object for IngressClass { fn metadata(x: IngressClass) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for IngressClass {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "networking.k8s.io", version: "v1", kind: "IngressClass", plural: "ingressclasses", scope: .Cluster }
+    }
+}
+
+/// IngressClassParametersReference identifies an API object.
+@derive(std.Json, Eq)
+pub struct IngressClassParametersReference {
+    /// kind is the type of resource being referenced.
+    pub kind: str,
+    /// name is the name of resource being referenced.
+    pub name: str,
+    /// apiGroup is the group for the resource being referenced.
+    @std.Json(omit_empty: true, rename: "apiGroup") pub api_group: Option<str> = .None,
+    /// namespace is the namespace of the resource being referenced.
+    @std.Json(omit_empty: true, rename: "namespace") pub namespace_: Option<str> = .None,
+    /// scope represents if this refers to a cluster or namespace scoped resource.
+    @std.Json(omit_empty: true, rename: "scope") pub scope_: Option<str> = .None,
+}
+
+/// IngressClassSpec provides information about the class of an Ingress.
+@derive(std.Json, Eq)
+pub struct IngressClassSpec {
+    /// controller refers to the name of the controller that should handle this class.
+    pub controller: str,
+    /// parameters is a link to a custom resource containing additional configuration for the
+    /// controller.
+    @std.Json(omit_empty: true) pub parameters: Option<kube.networking.v1.IngressClassParametersReference> = .None,
+}
+
+/// IngressLoadBalancerIngress represents the status of a load-balancer ingress point.
+@derive(std.Json, Eq)
+pub struct IngressLoadBalancerIngress {
+    /// hostname is set for load-balancer ingress points that are DNS based.
+    @std.Json(omit_empty: true) pub hostname: Option<str> = .None,
+    /// ip is set for load-balancer ingress points that are IP based.
+    @std.Json(omit_empty: true) pub ip: Option<str> = .None,
+    /// ports provides information about the ports exposed by this LoadBalancer.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.networking.v1.IngressPortStatus> = [],
+}
+
+/// IngressLoadBalancerStatus represents the status of a load-balancer.
+@derive(std.Json, Eq)
+pub struct IngressLoadBalancerStatus {
+    /// ingress is a list containing ingress points for the load-balancer.
+    @std.Json(omit_empty: true) pub ingress: Vec<kube.networking.v1.IngressLoadBalancerIngress> = [],
+}
+
+/// IngressPortStatus represents the error condition of a service port
+@derive(std.Json, Eq)
+pub struct IngressPortStatus {
+    /// error is to record the problem with the service port The format of the error shall comply
+    /// with the following rules: - built-in error values shall be specified in this file and those
+    /// shall use CamelCase names - cloud provider specific error values must have names that
+    /// comply with the format foo.example.com/CamelCase.
+    @std.Json(omit_empty: true) pub error: Option<str> = .None,
+    /// port is the port number of the ingress port.
+    @std.Json(omit_empty: true) pub port: Option<i64> = .None,
+    /// protocol is the protocol of the ingress port.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+}
+
+/// IngressRule represents the rules mapping the paths under a specified host to the related
+/// backend services.
+@derive(std.Json, Eq)
+pub struct IngressRule {
+    /// host is the fully qualified domain name of a network host, as defined by RFC 3986.
+    @std.Json(omit_empty: true) pub host: Option<str> = .None,
+    /// http is a HTTP IngressRuleValue, which contains a list of http selectors
+    @std.Json(omit_empty: true) pub http: Option<kube.networking.v1.HTTPIngressRuleValue> = .None,
+}
+
+/// IngressServiceBackend references a Kubernetes Service as a Backend.
+@derive(std.Json, Eq)
+pub struct IngressServiceBackend {
+    /// name is the referenced service.
+    pub name: str,
+    /// port of the referenced service.
+    @std.Json(omit_empty: true) pub port: Option<kube.networking.v1.ServiceBackendPort> = .None,
+}
+
+/// IngressSpec describes the Ingress the user wishes to exist.
+@derive(std.Json, Eq)
+pub struct IngressSpec {
+    /// defaultBackend is the backend that should handle requests that don't match any rule.
+    @std.Json(omit_empty: true, rename: "defaultBackend") pub default_backend: Option<kube.networking.v1.IngressBackend> = .None,
+    /// ingressClassName is the name of an IngressClass cluster resource.
+    @std.Json(omit_empty: true, rename: "ingressClassName") pub ingress_class_name: Option<str> = .None,
+    /// rules is a list of host rules used to configure the Ingress.
+    @std.Json(omit_empty: true) pub rules: Vec<kube.networking.v1.IngressRule> = [],
+    /// tls represents the TLS configuration.
+    @std.Json(omit_empty: true) pub tls: Vec<kube.networking.v1.IngressTLS> = [],
+}
+
+/// IngressStatus describe the current state of the Ingress.
+@derive(std.Json, Eq)
+pub struct IngressStatus {
+    /// loadBalancer contains the current status of the load-balancer.
+    @std.Json(omit_empty: true, rename: "loadBalancer") pub load_balancer: Option<kube.networking.v1.IngressLoadBalancerStatus> = .None,
+}
+
+/// IngressTLS describes the transport layer security associated with an ingress.
+@derive(std.Json, Eq)
+pub struct IngressTLS {
+    /// hosts is a list of hosts included in the TLS certificate.
+    @std.Json(omit_empty: true) pub hosts: Vec<str> = [],
+    /// secretName is the name of the secret used to terminate TLS traffic on port 443.
+    @std.Json(omit_empty: true, rename: "secretName") pub secret_name: Option<str> = .None,
+}
+
+/// NetworkPolicy describes what network traffic is allowed for a set of Pods
+@derive(std.Json, Eq)
+pub struct NetworkPolicy {
+    /// metadata is the standard object metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec represents the specification of the desired behavior for this NetworkPolicy.
+    @std.Json(omit_empty: true) pub spec: Option<kube.networking.v1.NetworkPolicySpec> = .None,
+}
+
+impl kube.Object for NetworkPolicy { fn metadata(x: NetworkPolicy) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for NetworkPolicy {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "networking.k8s.io", version: "v1", kind: "NetworkPolicy", plural: "networkpolicies", scope: .Namespaced }
+    }
+}
+
+/// NetworkPolicyEgressRule describes a particular set of traffic that is allowed out of pods
+/// matched by a NetworkPolicySpec's podSelector.
+@derive(std.Json, Eq)
+pub struct NetworkPolicyEgressRule {
+    /// ports is a list of destination ports for outgoing traffic.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.networking.v1.NetworkPolicyPort> = [],
+    /// to is a list of destinations for outgoing traffic of pods selected for this rule.
+    @std.Json(omit_empty: true) pub to: Vec<kube.networking.v1.NetworkPolicyPeer> = [],
+}
+
+/// NetworkPolicyIngressRule describes a particular set of traffic that is allowed to the pods
+/// matched by a NetworkPolicySpec's podSelector.
+@derive(std.Json, Eq)
+pub struct NetworkPolicyIngressRule {
+    /// from is a list of sources which should be able to access the pods selected for this rule.
+    @std.Json(omit_empty: true, rename: "from") pub from_: Vec<kube.networking.v1.NetworkPolicyPeer> = [],
+    /// ports is a list of ports which should be made accessible on the pods selected for this
+    /// rule.
+    @std.Json(omit_empty: true) pub ports: Vec<kube.networking.v1.NetworkPolicyPort> = [],
+}
+
+/// NetworkPolicyPeer describes a peer to allow traffic to/from.
+@derive(std.Json, Eq)
+pub struct NetworkPolicyPeer {
+    /// ipBlock defines policy on a particular IPBlock.
+    @std.Json(omit_empty: true, rename: "ipBlock") pub ip_block: Option<kube.networking.v1.IPBlock> = .None,
+    /// namespaceSelector selects namespaces using cluster-scoped labels.
+    @std.Json(omit_empty: true, rename: "namespaceSelector") pub namespace_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// podSelector is a label selector which selects pods.
+    @std.Json(omit_empty: true, rename: "podSelector") pub pod_selector: Option<kube.meta.v1.LabelSelector> = .None,
+}
+
+/// NetworkPolicyPort describes a port to allow traffic on
+@derive(std.Json, Eq)
+pub struct NetworkPolicyPort {
+    /// endPort indicates that the range of ports from port to endPort if set, inclusive, should be
+    /// allowed by the policy.
+    @std.Json(omit_empty: true, rename: "endPort") pub end_port: Option<i64> = .None,
+    /// port represents the port on the given protocol.
+    @std.Json(omit_empty: true) pub port: Option<kube.IntOrString> = .None,
+    /// protocol represents the protocol (TCP, UDP, or SCTP) which traffic must match.
+    @std.Json(omit_empty: true) pub protocol: Option<str> = .None,
+}
+
+/// NetworkPolicySpec provides the specification of a NetworkPolicy
+@derive(std.Json, Eq)
+pub struct NetworkPolicySpec {
+    /// egress is a list of egress rules to be applied to the selected pods.
+    @std.Json(omit_empty: true) pub egress: Vec<kube.networking.v1.NetworkPolicyEgressRule> = [],
+    /// ingress is a list of ingress rules to be applied to the selected pods.
+    @std.Json(omit_empty: true) pub ingress: Vec<kube.networking.v1.NetworkPolicyIngressRule> = [],
+    /// podSelector selects the pods to which this NetworkPolicy object applies.
+    @std.Json(omit_empty: true, rename: "podSelector") pub pod_selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// policyTypes is a list of rule types that the NetworkPolicy relates to.
+    @std.Json(omit_empty: true, rename: "policyTypes") pub policy_types: Vec<str> = [],
+}
+
+/// ServiceBackendPort is the service port being referenced.
+@derive(std.Json, Eq)
+pub struct ServiceBackendPort {
+    /// name is the name of the port on the Service.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// number is the numerical port number (e.g. 80) on the Service.
+    @std.Json(omit_empty: true) pub number: Option<i64> = .None,
+}

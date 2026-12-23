@@ -14,6 +14,7 @@ priv fn real_cluster() -> Vec<str> {
         "rival apply: conflict",
         "forced demo-b: k=9",
         "apply after losing the field: conflict",
+        "apply what was read demo-b: k=9",
         "first page 3, more: true, all 7",
         "by name 1",
         "site demo-site a.example x1 generation 1 no status",

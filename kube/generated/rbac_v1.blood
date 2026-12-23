@@ -1,0 +1,128 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.rbac.v1
+
+/// AggregationRule describes how to locate ClusterRoles to aggregate into the ClusterRole
+@derive(std.Json, Eq)
+pub struct AggregationRule {
+    /// clusterRoleSelectors holds a list of selectors which will be used to find ClusterRoles and
+    /// create the rules.
+    @std.Json(omit_empty: true, rename: "clusterRoleSelectors") pub cluster_role_selectors: Vec<kube.meta.v1.LabelSelector> = [],
+}
+
+/// ClusterRole is a cluster level, logical grouping of PolicyRules that can be referenced as a
+/// unit by a RoleBinding or ClusterRoleBinding.
+@derive(std.Json, Eq)
+pub struct ClusterRole {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// aggregationRule is an optional field that describes how to build the Rules for this
+    /// ClusterRole.
+    @std.Json(omit_empty: true, rename: "aggregationRule") pub aggregation_rule: Option<kube.rbac.v1.AggregationRule> = .None,
+    /// rules holds all the PolicyRules for this ClusterRole
+    @std.Json(omit_empty: true) pub rules: Vec<kube.rbac.v1.PolicyRule> = [],
+}
+
+impl kube.Object for ClusterRole { fn metadata(x: ClusterRole) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ClusterRole {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "rbac.authorization.k8s.io", version: "v1", kind: "ClusterRole", plural: "clusterroles", scope: .Cluster }
+    }
+}
+
+/// ClusterRoleBinding references a ClusterRole, but not contain it.
+@derive(std.Json, Eq)
+pub struct ClusterRoleBinding {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// roleRef can only reference a ClusterRole in the global namespace.
+    @std.Json(rename: "roleRef") pub role_ref: kube.rbac.v1.RoleRef,
+    /// subjects holds references to the objects the role applies to.
+    @std.Json(omit_empty: true) pub subjects: Vec<kube.rbac.v1.Subject> = [],
+}
+
+impl kube.Object for ClusterRoleBinding { fn metadata(x: ClusterRoleBinding) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ClusterRoleBinding {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "rbac.authorization.k8s.io", version: "v1", kind: "ClusterRoleBinding", plural: "clusterrolebindings", scope: .Cluster }
+    }
+}
+
+/// PolicyRule holds information that describes a policy rule, but does not contain information
+/// about who the rule applies to or which namespace the rule applies to.
+@derive(std.Json, Eq)
+pub struct PolicyRule {
+    /// verbs is a list of Verbs that apply to ALL the ResourceKinds contained in this rule.
+    pub verbs: Vec<str> = [],
+    /// apiGroups is the name of the APIGroup that contains the resources.
+    @std.Json(omit_empty: true, rename: "apiGroups") pub api_groups: Vec<str> = [],
+    /// nonResourceURLs is a set of partial urls that a user should have access to.
+    @std.Json(omit_empty: true, rename: "nonResourceURLs") pub non_resource_urls: Vec<str> = [],
+    /// resourceNames is an optional white list of names that the rule applies to.
+    @std.Json(omit_empty: true, rename: "resourceNames") pub resource_names: Vec<str> = [],
+    /// resources is a list of resources this rule applies to.
+    @std.Json(omit_empty: true) pub resources: Vec<str> = [],
+}
+
+/// Role is a namespaced, logical grouping of PolicyRules that can be referenced as a unit by a
+/// RoleBinding.
+@derive(std.Json, Eq)
+pub struct Role {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// rules holds all the PolicyRules for this Role
+    @std.Json(omit_empty: true) pub rules: Vec<kube.rbac.v1.PolicyRule> = [],
+}
+
+impl kube.Object for Role { fn metadata(x: Role) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Role {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "rbac.authorization.k8s.io", version: "v1", kind: "Role", plural: "roles", scope: .Namespaced }
+    }
+}
+
+/// RoleBinding references a role, but does not contain it.
+@derive(std.Json, Eq)
+pub struct RoleBinding {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// roleRef can reference a Role in the current namespace or a ClusterRole in the global
+    /// namespace.
+    @std.Json(rename: "roleRef") pub role_ref: kube.rbac.v1.RoleRef,
+    /// subjects holds references to the objects the role applies to.
+    @std.Json(omit_empty: true) pub subjects: Vec<kube.rbac.v1.Subject> = [],
+}
+
+impl kube.Object for RoleBinding { fn metadata(x: RoleBinding) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for RoleBinding {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "rbac.authorization.k8s.io", version: "v1", kind: "RoleBinding", plural: "rolebindings", scope: .Namespaced }
+    }
+}
+
+/// RoleRef contains information that points to the role being used
+@derive(std.Json, Eq)
+pub struct RoleRef {
+    /// kind is the type of resource being referenced
+    pub kind: str,
+    /// name is the name of resource being referenced
+    pub name: str,
+    /// apiGroup is the group for the resource being referenced
+    @std.Json(omit_empty: true, rename: "apiGroup") pub api_group: Option<str> = .None,
+}
+
+/// Subject contains a reference to the object or user identities a role binding applies to.
+@derive(std.Json, Eq)
+pub struct Subject {
+    /// kind of object being referenced.
+    pub kind: str,
+    /// name of the object being referenced.
+    pub name: str,
+    /// apiGroup holds the API group of the referenced subject.
+    @std.Json(omit_empty: true, rename: "apiGroup") pub api_group: Option<str> = .None,
+    /// namespace of the referenced object.
+    @std.Json(omit_empty: true, rename: "namespace") pub namespace_: Option<str> = .None,
+}

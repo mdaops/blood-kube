@@ -1,0 +1,66 @@
+/// Writes Blood types for Kubernetes objects.
+///
+///     kube-gen --out DIR --openapi swagger.json apps/v1/Deployment v1/Pod
+///     kube-gen --out DIR --namespace crds --crd certificates.yaml
+///
+/// `kubectl get --raw /openapi/v2` prints the first kind of file for your own cluster, and
+/// `kubectl get crd NAME -o yaml` the second.
+namespace kube_gen
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())?; 0 } catch {
+            Problem { detail } => {
+                std.sys.Stdio.eprintln("kube-gen: $detail")
+                1
+            },
+        }
+    }
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let out = ""
+    let openapi = ""
+    let crd = ""
+    let prefix = "kube"
+    let from = ""
+    let types: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a.starts_with("--") {
+            let v = args.get_cloned(i + 1) ?? ""
+            if v.is_empty() { fail Problem { detail: "$a needs a value" } }
+            match a {
+                "--out" => out = v,
+                "--openapi" => openapi = v,
+                "--crd" => crd = v,
+                "--namespace" => prefix = v,
+                "--source" => from = v,
+                _ => fail Problem { detail: "unknown option $a" },
+            }
+            i += 2
+        } else {
+            types.push(a)
+            i += 1
+        }
+    }
+    if out.is_empty() || openapi.is_empty() == crd.is_empty() {
+        fail Problem { detail: "usage: kube-gen --out DIR [--namespace NAME] (--openapi FILE TYPE... | --crd FILE)" }
+    }
+    let input = if crd.is_empty() { openapi } else { crd }
+    let source = try { std.sys.Fs.read_text(input)? } catch { _ => fail Problem { detail: "can't read $input" } }
+    let defs = if crd.is_empty() {
+        let doc = try { std.json.decode<std.json.Value>(source)? } catch { _ => fail Problem { detail: "$input isn't valid JSON" } }
+        from_openapi(doc, types)?
+    } else { from_crds(source)? }
+    let parts = input.split("/")
+    let files = write_all(defs, prefix, if from.is_empty() { parts[parts.len() - 1].clone() } else { from })?
+    for f in files {
+        try {
+            std.sys.Fs.make_dir_all(out)?
+            std.sys.write_text(std.path.join(out, f.name), f.text)?
+        } catch { _ => fail Problem { detail: "can't write to $out" } }
+    }
+    std.sys.Stdio.eprintln("wrote ${defs.len()} types in ${files.len()} files")
+}

@@ -1,0 +1,61 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.policy.v1
+
+/// PodDisruptionBudget is an object to define the max disruption that can be caused to a
+/// collection of pods
+@derive(std.Json, Eq)
+pub struct PodDisruptionBudget {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the specification of the desired behavior of the PodDisruptionBudget.
+    @std.Json(omit_empty: true) pub spec: Option<kube.policy.v1.PodDisruptionBudgetSpec> = .None,
+    /// status is the most recently observed status of the PodDisruptionBudget.
+    @std.Json(omit_empty: true) pub status: Option<kube.policy.v1.PodDisruptionBudgetStatus> = .None,
+}
+
+impl kube.Object for PodDisruptionBudget { fn metadata(x: PodDisruptionBudget) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for PodDisruptionBudget {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "policy", version: "v1", kind: "PodDisruptionBudget", plural: "poddisruptionbudgets", scope: .Namespaced }
+    }
+}
+
+/// PodDisruptionBudgetSpec is a description of a PodDisruptionBudget.
+@derive(std.Json, Eq)
+pub struct PodDisruptionBudgetSpec {
+    /// maxUnavailable indicates that an eviction is allowed if at most "maxUnavailable" pods
+    /// selected by "selector" are unavailable after the eviction, i.e. even in absence of the
+    /// evicted pod.
+    @std.Json(omit_empty: true, rename: "maxUnavailable") pub max_unavailable: Option<kube.IntOrString> = .None,
+    /// minAvailable indicates that an eviction is allowed if at least "minAvailable" pods selected
+    /// by "selector" will still be available after the eviction, i.e. even in the absence of the
+    /// evicted pod.
+    @std.Json(omit_empty: true, rename: "minAvailable") pub min_available: Option<kube.IntOrString> = .None,
+    /// selector is a label query over pods whose evictions are managed by the disruption budget.
+    @std.Json(omit_empty: true) pub selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// unhealthyPodEvictionPolicy defines the criteria for when unhealthy pods should be
+    /// considered for eviction.
+    @std.Json(omit_empty: true, rename: "unhealthyPodEvictionPolicy") pub unhealthy_pod_eviction_policy: Option<str> = .None,
+}
+
+/// PodDisruptionBudgetStatus represents information about the status of a PodDisruptionBudget.
+@derive(std.Json, Eq)
+pub struct PodDisruptionBudgetStatus {
+    /// Conditions contain conditions for PDB.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.meta.v1.Condition> = [],
+    /// current number of healthy pods
+    @std.Json(omit_empty: true, rename: "currentHealthy") pub current_healthy: Option<i64> = .None,
+    /// minimum desired number of healthy pods
+    @std.Json(omit_empty: true, rename: "desiredHealthy") pub desired_healthy: Option<i64> = .None,
+    /// DisruptedPods contains information about pods whose eviction was processed by the API
+    /// server eviction subresource handler but has not yet been observed by the
+    /// PodDisruptionBudget controller.
+    @std.Json(omit_empty: true, rename: "disruptedPods") pub disrupted_pods: Map<str, str> = Map.new(),
+    /// Number of pod disruptions that are currently allowed.
+    @std.Json(omit_empty: true, rename: "disruptionsAllowed") pub disruptions_allowed: Option<i64> = .None,
+    /// total number of pods counted by this disruption budget
+    @std.Json(omit_empty: true, rename: "expectedPods") pub expected_pods: Option<i64> = .None,
+    /// Most recent generation observed when updating this PDB status.
+    @std.Json(omit_empty: true, rename: "observedGeneration") pub observed_generation: Option<i64> = .None,
+}

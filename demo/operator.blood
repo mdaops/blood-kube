@@ -62,13 +62,13 @@ priv fn deployment(site: demo.Site) -> kube.apps.v1.Deployment {
     let pod = kube.ObjectMeta.named("")
     pod.labels = labels.clone()
     // A new host changes the pods, so they roll over to it.
-    let web = kube.apps.v1.Container { name: "web", image: "nginx:1.29", env: [kube.apps.v1.EnvVar { name: "HOST", value: site.spec.host.clone() }] }
+    let web = kube.core.v1.Container { name: "web", image: .Some("nginx:1.29"), env: [kube.core.v1.EnvVar { name: "HOST", value: .Some(site.spec.host.clone()) }] }
     kube.apps.v1.Deployment {
         metadata: meta,
         spec: kube.apps.v1.DeploymentSpec {
-            replicas: site.spec.replicas,
-            selector: kube.apps.v1.LabelSelector { match_labels: labels },
-            template: kube.apps.v1.PodTemplate { metadata: pod, spec: kube.apps.v1.PodSpec { containers: [web] } },
+            replicas: .Some(site.spec.replicas),
+            selector: kube.meta.v1.LabelSelector { match_labels: labels },
+            template: kube.core.v1.PodTemplateSpec { metadata: .Some(pod), spec: .Some(kube.core.v1.PodSpec { containers: [web] }) },
         },
     }
 }

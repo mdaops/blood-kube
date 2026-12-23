@@ -56,6 +56,10 @@ pub fn everything(ns: str) -> Vec<str> needs { kube.Server } fails { kube.Error 
     log.push("forced ${show(maps.apply(config_map("demo-b", "9"), kube.ApplyOptions { field_manager: "rival", force: true })?)}")
     log.push(try { show(maps.apply(config_map("demo-b", "2"), mine)?) } catch { e => "apply after losing the field: ${text(e)}" })
 
+    // As read, it has metadata that the server refuses in an apply.
+    let read = maps.get("demo-b")?
+    log.push("apply what was read ${show(maps.apply(read, kube.ApplyOptions { field_manager: "rival" })?)}")
+
     for i in 0..5 { let _ = maps.create(config_map("demo-page-$i", "p"))? }
     let paged = ours.clone()
     paged.limit = .Some(3)

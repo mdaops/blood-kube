@@ -1,0 +1,120 @@
+/// Reads CustomResourceDefinitions, in YAML or JSON.
+namespace kube_gen
+
+/// The types of every served version of every CRD in `source`.
+pub fn from_crds(source: str) -> Vec<Def> fails { Problem } {
+    let doc = try { yaml.parse_all(source)? } catch { _ => fail Problem { detail: "not valid YAML" } }
+    let out: Vec<Def> = []
+    for i in 0..doc.doc_count() {
+        let .Some(root) = doc.doc_root(i) else { continue }
+        let v = value_of(doc, root)
+        if text(v, "kind") != "CustomResourceDefinition" { continue }
+        let spec = get(v, "spec") ?? .Null
+        let names = get(spec, "names") ?? .Null
+        for ver in list(get(spec, "versions") ?? .Null) {
+            if !flag(ver, "served") { continue }
+            let schema = get(get(ver, "schema") ?? .Null, "openAPIV3Schema") ?? .Null
+            let group = text(spec, "group")
+            let version = text(ver, "name")
+            let place = Place { group: group.clone(), version: version.clone(), plural: text(names, "plural"), namespaced: text(spec, "scope") == "Namespaced" }
+            // `cert-manager.io` can't be a Blood name as it is.
+            let module = "${group.split(".")[0].replace("-", "_")}.$version"
+            add_object(mut out, module, text(names, "kind"), schema, .Some(place))
+        }
+    }
+    if out.is_empty() { fail Problem { detail: "no served CustomResourceDefinition in the file" } }
+    out
+}
+
+priv fn add_object(mut out: Vec<Def>, module: str, name: str, s: std.json.Value, place: Option<Place>) {
+    let required = strings(get(s, "required"))
+    let props = get(s, "properties") ?? .Null
+    let fields: Vec<Field> = []
+    if place.is_some() { fields.push(Field { json: "metadata", ty: "kube.ObjectMeta", shape: .One, required: true, doc: "" }) }
+    for key in keys(props) {
+        if place.is_some() && (key == "apiVersion" || key == "kind" || key == "metadata") { continue }
+        let p = get(props, key) ?? .Null
+        let shape = shape_of(p)
+        let ty = crd_type(mut out, module, "$name${upper_first(key)}", if shape == .One { p } else { inner(p) })
+        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key), doc: text(p, "description") })
+    }
+    out.push(Def { module: module.clone(), name: name.clone(), doc: text(s, "description"), fields, resource: place.clone() })
+}
+
+/// Nested objects have no names in a CRD, so they get one from where they are: `SiteSpecTls`.
+priv fn crd_type(mut out: Vec<Def>, module: str, name: str, p: std.json.Value) -> str {
+    match shape_of(p) {
+        .List => return "Vec<${crd_type(mut out, module, name, inner(p))}>",
+        .Map => return "Map<str, ${crd_type(mut out, module, name, inner(p))}>",
+        .One => (),
+    }
+    if scalar(p) is .Some(ty) { return ty.clone() }
+    if get(p, "properties").is_none() || flag(p, "x-kubernetes-preserve-unknown-fields") { return "kube.Json" }
+    let fits = shortened(name)
+    add_object(mut out, module, fits, p, .None)
+    "$module.$fits"
+}
+
+/// Blood allows names of 128 bytes, and deep CRDs go past that. A long one keeps both ends, with
+/// a code from the whole name between them so that two can't end up the same.
+priv fn shortened(name: str) -> str {
+    let n = name.len()
+    if n <= 100 { return name.clone() }
+    "${name[0..45]}X${hash(name)}X${name[n - 45..n]}"
+}
+
+/// FNV-1a, in hex.
+@overflow(wrap)
+priv fn hash(text: str) -> str {
+    let h: u64 = 14_695_981_039_346_656_037
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
+    let digits = "0123456789abcdef"
+    let out = ""
+    for _ in 0..8 {
+        let d = h % 16
+        out.push(digits[d..d + 1])
+        h /= 16
+    }
+    out
+}
+
+priv fn upper_first(s: str) -> str {
+    let clean = s.replace("-", "_").replace("$$", "")
+    if clean.is_empty() { return clean }
+    let c = clean.byte(0)
+    if c < 'a' || c > 'z' { return clean }
+    let caps = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let i = (c - 'a').to_u64()
+    "${caps[i..i + 1]}${clean[1..clean.len()]}"
+}
+
+priv fn value_of(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    let at = doc.resolve(id) ?? id
+    match doc.kind(at) {
+        .Map => {
+            let names: buf<str> = std.buf.new()
+            let values: buf<std.json.Value> = std.buf.new()
+            let n = doc.pair_count(at)
+            let child = doc.first_child(at)
+            for _ in 0..n {
+                let .Some(k) = child else { break }
+                let .Some(v) = doc.next_child(at, k) else { break }
+                names.push(doc.as_str(k) ?? "")
+                values.push(value_of(doc, v))
+                child = doc.next_child(at, v)
+            }
+            .Object { keys: names, values }
+        },
+        .Seq => {
+            let items: buf<std.json.Value> = std.buf.new()
+            for i in 0..doc.child_count(at) { if doc.at(at, i) is .Some(x) { items.push(value_of(doc, x)) } }
+            .List(items)
+        },
+        _ => {
+            if doc.is_null(at) { return .Null }
+            if doc.as_bool(at) is .Some(b) { return .Bool(b) }
+            if doc.as_i64(at) is .Some(n) { return std.json.Value.from_i64(n) }
+            .Str(doc.as_str(at) ?? "")
+        },
+    }
+}

@@ -247,7 +247,10 @@ priv fn Api.apply_at<K: Object + std.Json>(a: Api<K>, object: K, options: ApplyO
     let path = "${a.path_of(meta.name)?}$sub"
     let query: Vec<(str, str)> = [("fieldManager", options.field_manager.clone())]
     if options.force { query.push(("force", "true")) }
-    decode<K>(send(Request { verb: .Apply, path, query, body: to_body(object, a.resource)? })?)?
+    let body = to_body(object, a.resource)?
+    // The server refuses an apply that has these, so an object just read couldn't be applied.
+    if !meta.managed_fields.is_empty() { body = without_meta(decode<std.json.Value>(body)?, "managedFields").encode() }
+    decode<K>(send(Request { verb: .Apply, path, query, body })?)?
 }
 
 priv fn Api.patch_at<K: Object + std.Json>(a: Api<K>, name: str, patch: Patch, sub: str) -> K needs { kube.Server } fails { Error } {

@@ -1,0 +1,265 @@
+/// Written by kube-gen from Kubernetes 1.38. Don't edit it: run kube-gen again.
+namespace kube.batch.v1
+
+/// CronJob represents the configuration of a single cron job.
+@derive(std.Json, Eq)
+pub struct CronJob {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the specification of the desired behavior of a cron job, including the schedule.
+    pub spec: kube.batch.v1.CronJobSpec,
+    /// status is the current status of a cron job.
+    @std.Json(omit_empty: true) pub status: Option<kube.batch.v1.CronJobStatus> = .None,
+}
+
+impl kube.Object for CronJob { fn metadata(x: CronJob) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for CronJob {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "batch", version: "v1", kind: "CronJob", plural: "cronjobs", scope: .Namespaced }
+    }
+}
+
+/// CronJobSpec describes how the job execution will look like and when it will actually run.
+@derive(std.Json, Eq)
+pub struct CronJobSpec {
+    /// jobTemplate specifies the job that will be created when executing a CronJob.
+    @std.Json(rename: "jobTemplate") pub job_template: kube.batch.v1.JobTemplateSpec,
+    /// schedule is the schedule in Cron format, see https://en.wikipedia.org/wiki/Cron.
+    pub schedule: str,
+    /// concurrencyPolicy specifies how to treat concurrent executions of a Job.
+    @std.Json(omit_empty: true, rename: "concurrencyPolicy") pub concurrency_policy: Option<str> = .None,
+    /// failedJobsHistoryLimit is the number of failed finished jobs to retain.
+    @std.Json(omit_empty: true, rename: "failedJobsHistoryLimit") pub failed_jobs_history_limit: Option<i64> = .None,
+    /// startingDeadlineSeconds is the optional deadline in seconds for starting the job if it
+    /// misses scheduled time for any reason.
+    @std.Json(omit_empty: true, rename: "startingDeadlineSeconds") pub starting_deadline_seconds: Option<i64> = .None,
+    /// successfulJobsHistoryLimit is the number of successful finished jobs to retain.
+    @std.Json(omit_empty: true, rename: "successfulJobsHistoryLimit") pub successful_jobs_history_limit: Option<i64> = .None,
+    /// suspend is a flag that tells the controller to suspend subsequent executions, it does not
+    /// apply to already started executions.
+    @std.Json(omit_empty: true) pub suspend: Option<bool> = .None,
+    /// timeZone is the time zone name for the given schedule, see
+    /// https://en.wikipedia.org/wiki/List_of_tz_database_time_zones.
+    @std.Json(omit_empty: true, rename: "timeZone") pub time_zone: Option<str> = .None,
+}
+
+/// CronJobStatus represents the current state of a cron job.
+@derive(std.Json, Eq)
+pub struct CronJobStatus {
+    /// A list of pointers to currently running jobs.
+    @std.Json(omit_empty: true) pub active: Vec<kube.core.v1.ObjectReference> = [],
+    /// Information when was the last time the job was successfully scheduled.
+    @std.Json(omit_empty: true, rename: "lastScheduleTime") pub last_schedule_time: Option<str> = .None,
+    /// Information when was the last time the job successfully completed.
+    @std.Json(omit_empty: true, rename: "lastSuccessfulTime") pub last_successful_time: Option<str> = .None,
+}
+
+/// Job represents the configuration of a single job.
+@derive(std.Json, Eq)
+pub struct Job {
+    /// metadata is the standard object's metadata.
+    pub metadata: kube.ObjectMeta,
+    /// spec is the specification of the desired behavior of a job.
+    pub spec: kube.batch.v1.JobSpec,
+    /// status is the current status of a job.
+    @std.Json(omit_empty: true) pub status: Option<kube.batch.v1.JobStatus> = .None,
+}
+
+impl kube.Object for Job { fn metadata(x: Job) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Job {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "batch", version: "v1", kind: "Job", plural: "jobs", scope: .Namespaced }
+    }
+}
+
+/// JobCondition describes current state of a job.
+@derive(std.Json, Eq)
+pub struct JobCondition {
+    /// lastProbeTime is the last time the condition was checked.
+    @std.Json(omit_empty: true, rename: "lastProbeTime") pub last_probe_time: Option<str> = .None,
+    /// lastTransitionTime is the last time the condition transit from one status to another.
+    @std.Json(omit_empty: true, rename: "lastTransitionTime") pub last_transition_time: Option<str> = .None,
+    /// message is human readable message indicating details about last transition.
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    /// reason is the brief reason for the condition's last transition.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    /// status is the status of the condition, one of True, False, Unknown.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+    /// type is the type of job condition, Complete or Failed.
+    @std.Json(omit_empty: true, rename: "type") pub type_: Option<str> = .None,
+}
+
+/// JobSchedulingConfiguration composes the reusable workload-aware scheduling building blocks.
+@derive(std.Json, Eq)
+pub struct JobSchedulingConfiguration {
+    /// disruptionMode defines the mode in which the Job's pods can be disrupted.
+    @std.Json(omit_empty: true, rename: "disruptionMode") pub disruption_mode: Option<kube.scheduling.v1.WorkloadPodGroupDisruptionMode> = .None,
+    /// resourceClaims defines which ResourceClaims may be shared among Pods in the Job.
+    @std.Json(omit_empty: true, rename: "resourceClaims") pub resource_claims: Vec<kube.scheduling.v1.WorkloadPodGroupResourceClaim> = [],
+    /// schedulingConstraints defines scheduling constraints (e.g. topology) for the Job's pods.
+    @std.Json(omit_empty: true, rename: "schedulingConstraints") pub scheduling_constraints: Option<kube.scheduling.v1.WorkloadPodGroupSchedulingConstraints> = .None,
+    /// schedulingPolicy defines the scheduling policy for this Job.
+    @std.Json(omit_empty: true, rename: "schedulingPolicy") pub scheduling_policy: Option<kube.scheduling.v1.WorkloadPodGroupSchedulingPolicy> = .None,
+}
+
+/// JobSpec describes how the job execution will look like.
+@derive(std.Json, Eq)
+pub struct JobSpec {
+    /// template describes the pod that will be created when executing a job.
+    pub template: kube.core.v1.PodTemplateSpec,
+    /// activeDeadlineSeconds specifies the duration in seconds relative to the startTime that the
+    /// job may be continuously active before the system tries to terminate it; value must be
+    /// positive integer.
+    @std.Json(omit_empty: true, rename: "activeDeadlineSeconds") pub active_deadline_seconds: Option<i64> = .None,
+    /// backoffLimit specifies the number of retries before marking this job failed.
+    @std.Json(omit_empty: true, rename: "backoffLimit") pub backoff_limit: Option<i64> = .None,
+    /// backoffLimitPerIndex specifies the limit for the number of retries within an index before
+    /// marking this index as failed.
+    @std.Json(omit_empty: true, rename: "backoffLimitPerIndex") pub backoff_limit_per_index: Option<i64> = .None,
+    /// completionMode specifies how Pod completions are tracked.
+    @std.Json(omit_empty: true, rename: "completionMode") pub completion_mode: Option<str> = .None,
+    /// completions specifies the desired number of successfully finished pods the job should be
+    /// run with.
+    @std.Json(omit_empty: true) pub completions: Option<i64> = .None,
+    /// managedBy field indicates the controller that manages a Job.
+    @std.Json(omit_empty: true, rename: "managedBy") pub managed_by: Option<str> = .None,
+    /// manualSelector controls generation of pod labels and pod selectors.
+    @std.Json(omit_empty: true, rename: "manualSelector") pub manual_selector: Option<bool> = .None,
+    /// maxFailedIndexes specifies the maximal number of failed indexes before marking the Job as
+    /// failed, when backoffLimitPerIndex is set.
+    @std.Json(omit_empty: true, rename: "maxFailedIndexes") pub max_failed_indexes: Option<i64> = .None,
+    /// parallelism specifies the maximum desired number of pods the job should run at any given
+    /// time.
+    @std.Json(omit_empty: true) pub parallelism: Option<i64> = .None,
+    /// podFailurePolicy specifies the policy of handling failed pods.
+    @std.Json(omit_empty: true, rename: "podFailurePolicy") pub pod_failure_policy: Option<kube.batch.v1.PodFailurePolicy> = .None,
+    /// podReplacementPolicy specifies when to create replacement Pods.
+    @std.Json(omit_empty: true, rename: "podReplacementPolicy") pub pod_replacement_policy: Option<str> = .None,
+    /// scheduling defines the Workload-aware Scheduling configuration for this Job.
+    @std.Json(omit_empty: true) pub scheduling: Option<kube.batch.v1.JobSchedulingConfiguration> = .None,
+    /// selector is a label query over pods that should match the pod count.
+    @std.Json(omit_empty: true) pub selector: Option<kube.meta.v1.LabelSelector> = .None,
+    /// successPolicy specifies the policy when the Job can be declared as succeeded.
+    @std.Json(omit_empty: true, rename: "successPolicy") pub success_policy: Option<kube.batch.v1.SuccessPolicy> = .None,
+    /// suspend specifies whether the Job controller should create Pods or not.
+    @std.Json(omit_empty: true) pub suspend: Option<bool> = .None,
+    /// ttlSecondsAfterFinished limits the lifetime of a Job that has finished execution (either
+    /// Complete or Failed).
+    @std.Json(omit_empty: true, rename: "ttlSecondsAfterFinished") pub ttl_seconds_after_finished: Option<i64> = .None,
+}
+
+/// JobStatus represents the current state of a Job.
+@derive(std.Json, Eq)
+pub struct JobStatus {
+    /// The number of pending and running pods which are not terminating (without a
+    /// deletionTimestamp).
+    @std.Json(omit_empty: true) pub active: Option<i64> = .None,
+    /// completedIndexes holds the completed indexes when .spec.completionMode = "Indexed" in a
+    /// text format.
+    @std.Json(omit_empty: true, rename: "completedIndexes") pub completed_indexes: Option<str> = .None,
+    /// Represents time when the job was completed.
+    @std.Json(omit_empty: true, rename: "completionTime") pub completion_time: Option<str> = .None,
+    /// The latest available observations of an object's current state.
+    @std.Json(omit_empty: true) pub conditions: Vec<kube.batch.v1.JobCondition> = [],
+    /// The number of pods which reached phase Failed.
+    @std.Json(omit_empty: true) pub failed: Option<i64> = .None,
+    /// FailedIndexes holds the failed indexes when spec.backoffLimitPerIndex is set.
+    @std.Json(omit_empty: true, rename: "failedIndexes") pub failed_indexes: Option<str> = .None,
+    /// The number of active pods which have a Ready condition and are not terminating (without a
+    /// deletionTimestamp).
+    @std.Json(omit_empty: true) pub ready: Option<i64> = .None,
+    /// Represents time when the job controller started processing a job.
+    @std.Json(omit_empty: true, rename: "startTime") pub start_time: Option<str> = .None,
+    /// The number of pods which reached phase Succeeded.
+    @std.Json(omit_empty: true) pub succeeded: Option<i64> = .None,
+    /// The number of pods which are terminating (in phase Pending or Running and have a
+    /// deletionTimestamp).
+    @std.Json(omit_empty: true) pub terminating: Option<i64> = .None,
+    /// uncountedTerminatedPods holds the UIDs of Pods that have terminated but the job controller
+    /// hasn't yet accounted for in the status counters.
+    @std.Json(omit_empty: true, rename: "uncountedTerminatedPods") pub uncounted_terminated_pods: Option<kube.batch.v1.UncountedTerminatedPods> = .None,
+}
+
+/// JobTemplateSpec describes the data a Job should have when created from a template
+@derive(std.Json, Eq)
+pub struct JobTemplateSpec {
+    /// spec is the specification of the desired behavior of the job.
+    pub spec: kube.batch.v1.JobSpec,
+    /// metadata is the standard object's metadata of the jobs created from this template.
+    @std.Json(omit_empty: true) pub metadata: Option<kube.ObjectMeta> = .None,
+}
+
+/// PodFailurePolicy describes how failed pods influence the backoffLimit.
+@derive(std.Json, Eq)
+pub struct PodFailurePolicy {
+    /// rules is a list of pod failure policy rules.
+    @std.Json(omit_empty: true) pub rules: Vec<kube.batch.v1.PodFailurePolicyRule> = [],
+}
+
+/// PodFailurePolicyOnExitCodesRequirement describes the requirement for handling a failed pod
+/// based on its container exit codes.
+@derive(std.Json, Eq)
+pub struct PodFailurePolicyOnExitCodesRequirement {
+    /// operator represents the relationship between the container exit code(s) and the specified
+    /// values.
+    pub operator: str,
+    /// values specifies the set of values.
+    pub values: Vec<i64> = [],
+    /// containerName restricts the check for exit codes to the container with the specified name.
+    @std.Json(omit_empty: true, rename: "containerName") pub container_name: Option<str> = .None,
+}
+
+/// PodFailurePolicyOnPodConditionsPattern describes a pattern for matching an actual pod
+/// condition type.
+@derive(std.Json, Eq)
+pub struct PodFailurePolicyOnPodConditionsPattern {
+    /// type specifies the required Pod condition type.
+    @std.Json(rename: "type") pub type_: str,
+    /// status specifies the required Pod condition status.
+    @std.Json(omit_empty: true) pub status: Option<str> = .None,
+}
+
+/// PodFailurePolicyRule describes how a pod failure is handled when the requirements are met.
+@derive(std.Json, Eq)
+pub struct PodFailurePolicyRule {
+    /// action specifies the action taken on a pod failure when the requirements are satisfied.
+    pub action: str,
+    /// name of the pod failure policy rule.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None,
+    /// onExitCodes represents the requirement on the container exit codes.
+    @std.Json(omit_empty: true, rename: "onExitCodes") pub on_exit_codes: Option<kube.batch.v1.PodFailurePolicyOnExitCodesRequirement> = .None,
+    /// onPodConditions represents the requirement on the pod conditions.
+    @std.Json(omit_empty: true, rename: "onPodConditions") pub on_pod_conditions: Vec<kube.batch.v1.PodFailurePolicyOnPodConditionsPattern> = [],
+}
+
+/// SuccessPolicy describes when a Job can be declared as succeeded based on the success of
+/// some indexes.
+@derive(std.Json, Eq)
+pub struct SuccessPolicy {
+    /// rules represents the list of alternative rules for the declaring the Jobs as successful
+    /// before `.status.succeeded >= .spec.completions`.
+    pub rules: Vec<kube.batch.v1.SuccessPolicyRule> = [],
+}
+
+/// SuccessPolicyRule describes rule for declaring a Job as succeeded.
+@derive(std.Json, Eq)
+pub struct SuccessPolicyRule {
+    /// succeededCount specifies the minimal required size of the actual set of the succeeded
+    /// indexes for the Job.
+    @std.Json(omit_empty: true, rename: "succeededCount") pub succeeded_count: Option<i64> = .None,
+    /// succeededIndexes specifies the set of indexes which need to be contained in the actual set
+    /// of the succeeded indexes for the Job.
+    @std.Json(omit_empty: true, rename: "succeededIndexes") pub succeeded_indexes: Option<str> = .None,
+}
+
+/// UncountedTerminatedPods holds UIDs of Pods that have terminated but haven't been accounted
+/// in Job status counters.
+@derive(std.Json, Eq)
+pub struct UncountedTerminatedPods {
+    /// failed holds UIDs of failed Pods.
+    @std.Json(omit_empty: true) pub failed: Vec<str> = [],
+    /// succeeded holds UIDs of succeeded Pods.
+    @std.Json(omit_empty: true) pub succeeded: Vec<str> = [],
+}

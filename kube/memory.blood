@@ -264,6 +264,7 @@ priv fn Store.merge(mut s: Store, t: Target, patch: std.json.Value) -> Reply {
 priv fn Store.apply(mut s: Store, t: Target, body: std.json.Value, manager: str, force: bool) -> Reply {
     if manager.is_empty() { return status(422, "Invalid", "fieldManager is required") }
     if text_at(body, "metadata", "name") != t.name { return status(400, "BadRequest", "the name in the body differs from the URL") }
+    if at(body, "metadata", "managedFields").is_some() { return status(400, "BadRequest", "metadata.managedFields must be nil") }
     let key = "${t.key()}|${t.sub}"
     let fields = owned_part(body)
     let mine: Option<std.json.Value> = .None

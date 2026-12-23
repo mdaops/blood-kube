@@ -1,4 +1,4 @@
-/// JSON and selector helpers for the in-memory server.
+/// JSON helpers, and selectors for the in-memory server.
 namespace kube
 
 priv fn field_of(v: std.json.Value, key: str) -> Option<std.json.Value> {

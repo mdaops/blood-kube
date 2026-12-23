@@ -1,0 +1,71 @@
+namespace kube_gen
+
+test "names read like Blood" {
+    let cases: Vec<(str, str)> = [
+        ("podIP", "pod_ip"), ("podIPs", "pod_ips"), ("clusterIPs", "cluster_ips"), ("podCIDRs", "pod_cidrs"),
+        ("hostPID", "host_pid"), ("fsGroup", "fs_group"), ("type", "type_"), ("namespace", "namespace_"),
+        ("externalTrafficPolicy", "external_traffic_policy"), ("HTTPRoute", "http_route"), ("iscsi", "iscsi"),
+        ("x-kubernetes-map-type", "x_kubernetes_map_type"), ("$$ref", "ref"), ("ipv4Address", "ipv4_address"),
+    ]
+    for c in cases { assert field_name(c.0) == c.1 }
+}
+
+test "a CRD becomes types, with nested objects named after where they are" {
+    let source = """
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+spec:
+  group: my-shop.io
+  scope: Cluster
+  names: {kind: Shop, plural: shops}
+  versions:
+    - name: v1
+      served: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [port]
+              properties:
+                port: {x-kubernetes-int-or-string: true}
+                doors:
+                  type: array
+                  items: {type: object, properties: {open: {type: boolean}}}
+                extra: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                tags: {type: object, additionalProperties: {type: string}}
+    - name: v0
+      served: false
+"""
+    let files = write_all(from_crds(source)?, "my", "test")?
+    assert files.len() == 1 && files[0].name == "my_shop_v1.blood"
+    let text = files[0].text.clone()
+    for want in [
+        "namespace my.my_shop.v1\n",
+        "plural: \"shops\", scope: .Cluster",
+        "    pub port: kube.IntOrString,\n",
+        "pub doors: Vec<my.my_shop.v1.ShopSpecDoors> = [],",
+        "pub struct ShopSpecDoors {\n    @std.Json(omit_empty: true) pub open: Option<bool> = .None,",
+        "pub extra: Option<kube.Json> = .None,",
+        "pub tags: Map<str, str> = Map.new(),",
+    ] { assert text.contains(want) }
+}
+
+test "names too long for Blood are shortened without clashing" {
+    let long = "Issuer"
+    while long.len() < 150 { long.push("Preferred") }
+    let a = shortened("${long}One")
+    let b = shortened("${long}Two")
+    assert a.len() < 128 && a.starts_with("Issuer") && a.ends_with("One") && a != b
+    // The same ends, with a difference only in the middle.
+    assert shortened("${long}A${long}") != shortened("${long}B${long}")
+}
+
+test "mistakes are explained" {
+    let none = try { let _ = from_crds("a: 1")?; "" } catch { Problem { detail } => detail }
+    assert none.contains("no served CustomResourceDefinition")
+    let doc = std.json.decode<std.json.Value>("{\"definitions\":{}}")?
+    let unknown = try { let _ = from_openapi(doc, ["v1/Pdo"])?; "" } catch { Problem { detail } => detail }
+    assert unknown.contains("v1/Pdo")
+}

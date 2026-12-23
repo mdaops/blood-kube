@@ -64,7 +64,7 @@ priv fn pretend_pods() needs { kube.Server, std.tasks.Tasks } {
         let all: Vec<kube.apps.v1.Deployment> = try { (api.list(std.Default.default())?).items.clone() } catch { _ => [] }
         for d in all {
             if d.is_ready() { continue }
-            let n = d.spec.replicas
+            let n = d.spec.replicas ?? 1
             let status = "{\"status\":{\"observedGeneration\":${d.metadata.generation ?? 0},\"updatedReplicas\":$n,\"availableReplicas\":$n}}"
             try { let _ = api.patch_status(d.metadata.name, .Merge(status))? } catch { _ => () }
         }
@@ -81,13 +81,13 @@ priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
         if (map.data.lookup("host") ?? "") != s.spec.host { return false }
         let web: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced("default")
         let .Some(d) = web.get_opt(s.metadata.name)? else { return false }
-        if d.spec.template.spec.containers[0].env[0].value != s.spec.host || !d.is_ready() { return false }
+        if !std.json.encode(d.spec.template).contains("\"value\":\"${s.spec.host}\"") || !d.is_ready() { return false }
         if s.status != .Some(demo.SiteStatus { ready: true }) { return false }
     }
     maps().list_all(std.Default.default())?.items.len() == all.items.len()
 }
 
-test "the operator builds, repairs, updates and cleans up" {
+test "the operator builds what is missing and repairs what is broken" {
     provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
         let _ = sites().create(site("old", "old.example"))?
         race {
@@ -100,12 +100,25 @@ test "the operator builds, repairs, updates and cleans up" {
                 assert settled()?
                 // Someone deletes, then breaks, what the operator made.
                 maps().delete("old-config", std.Default.default())?
-                pause(5)
+                pause(4)
                 assert settled()?
                 let _ = maps().patch("old-config", .Merge("{\"data\":{\"host\":\"wrong\"}}"))?
-                pause(5)
+                pause(4)
                 assert settled()?
-                let _ = sites().patch("new", .Merge("{\"spec\":{\"host\":\"newer.example\"}}"))?
+            },
+        }
+    }
+}
+
+test "the operator follows changes, then rests, then cleans up" {
+    provide { kube.Server.Memory, Dns.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let _ = sites().create(site("old", "old.example"))?
+        race {
+            { run("default")? },
+            { pretend_pods() },
+            {
+                pause(5)
+                let _ = sites().patch("old", .Merge("{\"spec\":{\"host\":\"newer.example\"}}"))?
                 pause(5)
                 assert settled()?
                 // Once settled it leaves things alone.
@@ -113,9 +126,9 @@ test "the operator builds, repairs, updates and cleans up" {
                 pause(20)
                 assert DnsBook.points() == writes
                 sites().delete("old", std.Default.default())?
-                pause(5)
+                pause(4)
                 assert sites().get_opt("old")?.is_none()
-                assert !DnsBook.hosts().contains("old.example")
+                assert !DnsBook.hosts().contains("newer.example")
             },
         }
     }

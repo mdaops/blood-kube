@@ -17,6 +17,9 @@ pub struct ObjectMeta {
     @std.Json(omit_empty: true) pub annotations: Map<str, str>,
     @std.Json(omit_empty: true, rename: "ownerReferences") pub owner_references: Vec<OwnerReference>,
     @std.Json(omit_empty: true) pub finalizers: Vec<str>,
+    /// Who owns which fields. `apply` leaves it out, because the server insists.
+    @std.Json(omit_empty: true, rename: "managedFields") pub managed_fields: Vec<Json>,
+    @std.Json(omit_empty: true, rename: "selfLink") pub self_link: str,
 }
 
 pub fn ObjectMeta.named(name: str) -> ObjectMeta {
@@ -50,4 +53,42 @@ pub struct ListMeta {
 pub struct ObjectList<K> {
     pub metadata: ListMeta,
     pub items: Vec<K>,
+}
+
+/// Any JSON at all, where Kubernetes allows anything.
+@std.Json(transparent)
+@derive(std.Json, Eq)
+pub struct Json { @std.Json(raw) pub json: str }
+
+/// A number or text, such as a port by number or by name, or `50%`.
+pub enum IntOrString { Int { value: i64 }, Str { value: str } }
+
+impl std.Eq for IntOrString {
+    fn eq(a: Self, b: Self) -> bool {
+        match (a, b) {
+            (.Int { value: x }, .Int { value: y }) => x == y,
+            (.Str { value: x }, .Str { value: y }) => x == y,
+            _ => false,
+        }
+    }
+}
+
+impl std.Json for IntOrString {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Int { value } => std.Json.to_json(value, mut out, mut at),
+            .Str { value } => std.Json.to_json(value, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        at = std.json.skip_ws(bytes, at)
+        if at < bytes.len && bytes[at] == '"' {
+            let s: str = std.Json.from_json_at(bytes, mut at, depth)?
+            return .Str(s)
+        }
+        let n: i64 = std.Json.from_json_at(bytes, mut at, depth)?
+        .Int(n)
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "number or string", found: .Missing } }
 }
