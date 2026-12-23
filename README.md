@@ -114,7 +114,7 @@ Not yet tested: login commands against real EKS, GKE or AKS.
 ## Limits
 
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
-- One connection per call, with no pooling.
+- `kubeconfig` reuses connections. `kube.Server.Live` opens a new one for every call.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.
 
 Each package's README lists its own limits.
@@ -123,8 +123,7 @@ Each package's README lists its own limits.
 
 1. Exec and port-forward.
 2. One cache shared by several controllers, as in Go's `Manager`.
-3. Connection reuse.
-4. Leader election proved with Blood's `verify` model checker.
+3. Leader election proved with Blood's `verify` model checker.
 
 ## Licence
 

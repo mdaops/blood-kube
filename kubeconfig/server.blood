@@ -7,13 +7,15 @@ priv struct Credentials { token: str, identity: Option<openssl.Identity>, until:
 /// Provide `openssl.Sys` around it.
 pub layer Server(move connection: Connection): kube.Server needs { openssl.Sys, kube.Network, std.sys.Process } {
     let known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>> = std.sync.Shared.new_mutex<Option<Credentials>>(.None)
+    let idle: openssl.Idle = openssl.Idle.new()
+    defer openssl.Idle.close(move idle)
 
     fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
-        let reply = call_once(connection, known, req)?
+        let reply = call_once(connection, known, idle, req)?
         // The cluster may refuse a token early, so log in again and give it one more try.
         if reply.code != 401 || connection.login.is_none() { return reply }
         forget(known)
-        call_once(connection, known, req)?
+        call_once(connection, known, idle, req)?
     }
     fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
         let how = settings(connection, known)?
@@ -21,10 +23,28 @@ pub layer Server(move connection: Connection): kube.Server needs { openssl.Sys, 
     }
 }
 
-priv fn call_once(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>, req: kube.Request) -> kube.Reply
+priv fn call_once(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>, idle: openssl.Idle, req: kube.Request) -> kube.Reply
     needs { openssl.Sys, kube.Network, std.sys.Process } fails { kube.Error } {
     let how = settings(c, known)?
-    provide { openssl.Tls(how.1.clone()) } { kube.call_with_tls(how.0, req)? }
+    provide { openssl.TlsReusing(how.1.clone(), idle) } { call_reusing(how.0, req)? }
+}
+
+/// Uses an open connection if there is one. The server can close it just as we send, so a read that
+/// fails on one gets a new connection. A write doesn't: it may have arrived.
+priv fn call_reusing(config: kube.Config, req: kube.Request) -> kube.Reply needs { http.Tls, openssl.Reuse, kube.Network } fails { kube.Error } {
+    // There's nothing to reuse without TLS.
+    if !config.base.starts_with("https://") { return kube.call_with_tls(config, req)? }
+    let open = openssl.Reuse.idle()
+    let again = open.is_some() && req.verb == .Get
+    let first: Result<(kube.Reply, bool), kube.Error> = try kube.call_and_keep(config, req, move open)
+    openssl.Reuse.settle(first is .Ok((_, true)))
+    match first {
+        .Ok(got) => return got.0.clone(),
+        .Err(e) => if !again || !(e is .Transport { .. }) { fail e.clone() },
+    }
+    let second: Result<(kube.Reply, bool), kube.Error> = try kube.call_and_keep(config, req, .None)
+    openssl.Reuse.settle(second is .Ok((_, true)))
+    match second { .Ok(got) => got.0.clone(), .Err(e) => fail e.clone() }
 }
 
 priv fn forget(known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) {
