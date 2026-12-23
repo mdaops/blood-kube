@@ -54,7 +54,7 @@ test "patterns match names, and half a list is no list" {
 }
 
 test "copies follow the original, reach new namespaces, and go when it goes" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "team-a", "team-b", "other", "kube-system"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "team-*, kube-system", "1"))?
         let key: kube.core.v1.Secret = kube.core.v1.Secret { metadata: shared("pull", "team-a"), data: one("c2VjcmV0"), type_: .Some("kubernetes.io/dockerconfigjson") }
@@ -100,7 +100,7 @@ test "copies follow the original, reach new namespaces, and go when it goes" {
 }
 
 test "an object that isn't its copy is left alone" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "b"] { add_ns(ns)? }
         let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: kube.ObjectMeta.named("cfg"), data: one("theirs") })?
         let _ = maps("home").create(map("cfg", "*", "1"))?
@@ -125,7 +125,7 @@ test "an object that isn't its copy is left alone" {
 }
 
 test "forged and carried-over marks don't cost anyone an object" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "kube-system"] { add_ns(ns)? }
         let marked = kube.ObjectMeta.named("cfg")
         marked.labels.insert(COPY_OF.clone(), kube.runtime.code_of("home/cfg"))
@@ -158,7 +158,7 @@ test "forged and carried-over marks don't cost anyone an object" {
 }
 
 test "bad requests change nothing and say why" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "b"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a", "1"))?
         let token: kube.core.v1.Secret = kube.core.v1.Secret { metadata: shared("token", "a"), type_: .Some("kubernetes.io/service-account-token") }
@@ -184,7 +184,7 @@ test "bad requests change nothing and say why" {
 }
 
 test "a copy that can't be updated is replaced, and one bad namespace doesn't hold up the rest" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "b"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a, b", "1"))?
         let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
@@ -286,7 +286,7 @@ priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
 }
 
 test "copies end up right whatever happens, even while it's down" (seed: u64, mut t: std.Tape) {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a", "b", "c"] { add_ns(ns)? }
         let theirs = maps("b").create(kube.core.v1.ConfigMap { metadata: kube.ObjectMeta.named("s1"), data: one("theirs") })?
         // Draw the whole story first, because the tape can't be used from another task.
@@ -329,7 +329,7 @@ priv fn try_meddle(step: (u64, u64, i64), tag: str) -> bool needs { kube.Server,
 }
 
 test "a cache that's behind doesn't mistake our copies for someone else's" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a", "1"))?
         let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
@@ -358,7 +358,7 @@ test "a cache that's behind doesn't mistake our copies for someone else's" {
 }
 
 test "an object whose two marks disagree isn't a copy" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
         for ns in ["home", "a"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a", "1"))?
         let m = kube.ObjectMeta.named("cfg")

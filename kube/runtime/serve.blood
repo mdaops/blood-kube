@@ -6,12 +6,17 @@ namespace kube.runtime
 ///
 /// A pod's first process gets no default handling of `SIGTERM`, so without this Kubernetes would
 /// wait 30 seconds and then kill it.
-pub fn serve(e: Election, work: || -> Result<(), kube.Error>)
-    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
+///
+/// With a `port`, answers `/healthz`, `/readyz` and `/metrics` there, whether or not this copy leads.
+/// Anyone who can reach the port can read them.
+pub fn serve(e: Election, port: Option<u16>, work: || -> Result<(), kube.Error>)
+    needs { kube.Server, Metrics, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
     // Opening a watcher stops the signals from killing this thread and the ones it starts, so do it
     // before starting any. A task can't share it, so the one that waits opens its own.
     let guard = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
     let end: Result<(), kube.Error> = .Ok(())
+    let deaf: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move deaf)
     scope {
         // The token has to outlive the task that uses it, hence the second scope.
         let all = std.tasks.scope_token()
@@ -22,13 +27,25 @@ pub fn serve(e: Election, work: || -> Result<(), kube.Error>)
                     all.cancel()
                 }
             }
+            // An operator that can't answer would be restarted for no clear reason, so stop and say why.
+            let answerer = fork {
+                if port is .Some(p) {
+                    let answered: Result<(), kube.Error> = try answer(p)
+                    if answered is .Err(err) {
+                        let _ = deaf.send(err.clone())
+                        all.cancel()
+                    }
+                }
+            }
             end = try elected(e, work)
+            std.tasks.Task.cancel(move answerer)
             std.tasks.Task.cancel(move waiter)
         }
     }
     // A cancelled task can't use the network, so do this out here.
     resign(e)
     std.sys.SignalWatcher.close(move guard) ?? ()
+    if deaf.try_recv() is .Ok(err) { fail err.clone() }
     if end is .Err(err) { fail err.clone() }
 }
 

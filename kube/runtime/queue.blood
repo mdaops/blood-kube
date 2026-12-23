@@ -58,6 +58,9 @@ pub fn Queue.failed(mut q: Queue, key: str) -> u64 {
 /// `key` worked, so its next failure starts from a short wait again.
 pub fn Queue.succeeded(mut q: Queue, key: str) { let _ = q.failures.remove(key) }
 
+/// How many keys could be worked on now.
+pub fn Queue.depth(q: Queue) -> u64 { q.ready.len() }
+
 pub fn Queue.is_empty(q: Queue) -> bool { q.ready.is_empty() && q.later.is_empty() }
 
 /// 200 ms after the first failure, doubling up to `max_ms`.

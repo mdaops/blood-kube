@@ -1,11 +1,12 @@
 /// Keeps copies of Secrets and ConfigMaps in other namespaces. In a pod it uses the pod's service
 /// account, and anywhere else your kubeconfig.
 ///
-///     sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME]
+///     sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME] [--port PORT]
 ///
 /// `--sources` says which namespaces may share things, such as `platform,shared-*`. Anyone who can
 /// write in one of them can put a Secret into any namespace, so keep the list short.
-/// `--namespace` is where its lease lives.
+/// `--namespace` is where its lease lives. With `--port` it answers `/healthz`, `/readyz` and
+/// `/metrics` there.
 namespace sync_operator
 
 pub fn main() -> u8 {
@@ -14,12 +15,19 @@ pub fn main() -> u8 {
         try {
             let sources = option(args, "--sources") ?? ""
             let rules = Rules { sources: patterns(sources) ?? [] }
-            if rules.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME]" } }
+            if rules.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME] [--port PORT]" } }
             let c = kubeconfig.find(option(args, "--context"))?
             let e = kube.runtime.Election {
                 ns: option(args, "--namespace") ?? c.ns, name: "sync-operator", identity: kube.runtime.identity()?,
             }
-            provide { kubeconfig.Server(c.clone()), kube.runtime.LogToStderr } { kube.runtime.serve(e) { try run(rules) }? }
+            let port: Option<u16> = match option(args, "--port") {
+                .Some(text) => .Some(port_of(text)?),
+                .None => .None,
+            }
+            provide { kubeconfig.Server(c.clone()), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
+                // The election stays outside the limit, or a busy moment could cost us the lease.
+                kube.runtime.serve(e, port) { try gently(rules) }?
+            }
             0
         } catch {
             e => {
@@ -28,6 +36,17 @@ pub fn main() -> u8 {
             },
         }
     }
+}
+
+/// Runs with the allowance that Go's controllers get.
+priv fn gently(rules: Rules) needs { Uses } fails { kube.Error } {
+    provide { kube.runtime.Limited(20, 30, 5) } { run(rules)? }
+}
+
+priv fn port_of(text: str) -> u16 fails { kube.Error } {
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 || n > 65_535 { fail .Invalid { detail: "--port must be from 1 to 65535" } }
+    n.to_u16()
 }
 
 priv fn option(args: Vec<str>, name: str) -> Option<str> {

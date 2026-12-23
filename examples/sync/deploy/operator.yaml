@@ -61,7 +61,10 @@ spec:
           image: sync-operator
           imagePullPolicy: IfNotPresent
           # The namespaces that may share things. Keep this list short.
-          args: [--sources, platform]
+          args: [--sources, platform, --port, "8080"]
+          ports: [{name: http, containerPort: 8080}]
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 20}
+          readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 10}
           resources:
             requests: {cpu: 20m, memory: 32Mi}
             limits: {memory: 128Mi}

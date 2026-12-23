@@ -16,7 +16,7 @@ and the Kubernetes docs, so Go users can find their way around.
 | Package | What it does | Go equivalent | kube-rs equivalent |
 |---|---|---|---|
 | [`kube`](kube/) | Typed client, every verb, watch, in-cluster sign-in, an in-memory fake API server, 29 generated kinds | `client-go` | `kube-client`, `kube-core` |
-| [`kube.runtime`](kube/runtime/) | Controllers, work queue, finalizers, leader election, events, clean shutdown | `controller-runtime` | `kube-runtime` |
+| [`kube.runtime`](kube/runtime/) | Controllers, work queue, finalizers, leader election, events, metrics, health checks, rate limits, clean shutdown | `controller-runtime` | `kube-runtime` |
 | [`kube-gen`](kube-gen/) | Writes Blood types from Kubernetes' OpenAPI description and from CRDs | code generators | `k8s-openapi`, `kopium` |
 | [`kubeconfig`](kubeconfig/) | Connects the way `kubectl` does: client certificates, tokens, login commands | `clientcmd` | `kube::config` |
 | [`openssl`](openssl/) | TLS from OpenSSL 3, for Blood's `http`. Not Kubernetes-specific | none | `openssl` |
@@ -103,17 +103,18 @@ sh examples/site/e2e.sh
 ### What has been tested
 
 - Unit and operator tests, against the fake and on a simulated clock.
-- Both `e2e.sh` scripts, against a real Kubernetes 1.38 API server with [kwok](https://kwok.sigs.k8s.io/) standing in
-  for nodes.
-- Mutation checks: 22 bugs planted in the sync operator, the runtime and the fake were all caught.
+- Both `e2e.sh` scripts, against a kind cluster running Kubernetes 1.37, and earlier against a 1.38 API server with
+  [kwok](https://kwok.sigs.k8s.io/) standing in for nodes.
+- Both images, running as pods in kind.
+- Mutation checks: bugs planted in the sync operator, the runtime and the fake were all caught.
 
-Not yet tested: clusters with real nodes, the Dockerfiles, and login commands against real EKS, GKE or AKS.
+Not yet tested: login commands against real EKS, GKE or AKS.
 
 ## Limits
 
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
-- One connection per call, no pooling and no automatic retries.
-- One worker per controller, and no metrics or health endpoints yet.
+- One connection per call, with no pooling.
+- One worker per controller.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.
 - Nothing writes a CRD from a Blood type yet.
 
@@ -121,8 +122,8 @@ Each package's README lists its own limits.
 
 ## Roadmap
 
-1. Metrics and health endpoints.
-2. Several workers per controller.
+1. Several workers per controller.
+2. Pod logs, scale and eviction, then exec and port-forward.
 3. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
 4. One cache shared by several controllers, as in Go's `Manager`.
 5. Leader election proved with Blood's `verify` model checker.

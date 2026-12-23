@@ -1,0 +1,89 @@
+/// Goes easy on the API server, and gives a call another try when that's safe.
+namespace kube.runtime
+
+/// Wraps the `kube.Server` it's given: provide it inside `kubeconfig.Server` or `kube.Server.Live`.
+///
+/// - At most `burst` calls at once, then `per_second` of them, shared by the whole program.
+/// - A call that the server turns away because it's busy (429) is sent again after as long as it asks,
+///   up to `retries` times. It did nothing with the call, so that's safe for writes too.
+/// - A read whose connection fails is sent again. A write isn't: it may have arrived.
+///
+/// Provide it inside `serve`, around the work alone: an election that has to queue behind a busy
+/// controller could lose its lease.
+///
+/// Counts every call in `rest_client_requests_total`.
+pub layer Limited(per_second: u64, burst: u64, retries: u64): kube.Server
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random } {
+    let pace: std.sync.Channel<u64> = new_pace()
+    defer end_pace(move pace)
+
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        let n: u64 = 0
+        loop {
+            wait_turn(pace, per_second, burst)?
+            let end: Result<kube.Reply, kube.Error> = try kube.Server.call(req)
+            let code = match end { .Ok(r) => "${r.code}", .Err(_) => "<error>" }
+            Metrics.add("rest_client_requests_total", "${label("code", code)},${label("method", method(req.verb))}", 1)
+            let wait: Option<u64> = match end {
+                .Ok(r) => if r.code == 429 { .Some(asked_wait_ms(r.body)) } else { .None },
+                .Err(e) => if req.verb == .Get && e.is_retryable() { .Some(backoff_ms(n + 1, 5_000)) } else { .None },
+            }
+            if wait is .Some(ms) {
+                if n < retries {
+                    n += 1
+                    pause(jittered(ms))?
+                    continue
+                }
+            }
+            match end {
+                .Ok(r) => return r.clone(),
+                .Err(e) => fail e.clone(),
+            }
+        }
+    }
+    /// Only the start is limited. `follow` does its own retrying.
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
+        wait_turn(pace, per_second, burst)?
+        Metrics.add("rest_client_requests_total", "${label("code", "watch")},${label("method", "GET")}", 1)
+        kube.Server.watch(req, on_line)?
+    }
+}
+
+/// Holds when the next call would be due if there were no burst.
+priv fn new_pace() -> std.sync.Channel<u64> {
+    let ch: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    let _ = ch.send(0)
+    ch
+}
+
+priv fn end_pace(move ch: std.sync.Channel<u64>) { std.sync.Channel.release(move ch) }
+
+/// Books the next place, then waits for it.
+priv fn wait_turn(pace: std.sync.Channel<u64>, per_second: u64, burst: u64) needs { std.tasks.Tasks, std.sys.Clock } fails { kube.Error } {
+    let gap = 1_000_000_000 / std.num.max<u64>(per_second, 1)
+    let now = std.sys.Clock.now()
+    let due = std.num.max<u64>(pace.recv() ?? now, now)
+    let _ = pace.send(due + gap)
+    let head_start = gap * (std.num.max<u64>(burst, 1) - 1)
+    if due > now + head_start { pause(std.time.Duration { ns: (due - now - head_start).to_i64() })? }
+}
+
+priv fn pause(d: std.time.Duration) needs { std.tasks.Tasks } fails { kube.Error } {
+    try { std.tasks.sleep(d)? } catch { std.tasks.Cancelled { .. } => fail .Transport { detail: "cancelled" } }
+}
+
+@derive(std.Json)
+priv struct Busy { details: BusyDetails = BusyDetails {} }
+
+@derive(std.Json)
+priv struct BusyDetails { @std.Json(rename: "retryAfterSeconds") seconds: u64 = 1 }
+
+/// How long a 429 asks us to wait: at least a second, at most a minute.
+priv fn asked_wait_ms(body: str) -> u64 {
+    let b: Busy = std.json.decode<Busy>(body) ?? Busy {}
+    std.num.clamp<u64>(b.details.seconds, 1, 60) * 1_000
+}
+
+priv fn method(v: kube.Verb) -> str {
+    match v { .Get => "GET", .Create => "POST", .Replace => "PUT", .Delete => "DELETE", _ => "PATCH" }
+}

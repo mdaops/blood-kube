@@ -54,7 +54,7 @@ priv fn unplugged(from_s: u64, to_s: u64, hang: bool) needs { std.sys.Clock, std
 
 /// Runs for the lease and reports the seconds it led from and to.
 priv fn candidate(name: str, spans: std.sync.Channel<(str, u64, u64)>, work_s: i64)
-    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
+    needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
     let began: std.sync.Channel<u64> = std.sync.Channel.new(1)
     let e = Election { ns: "default", name: "demo", identity: name.clone() }
     try { elected(e) {
@@ -68,7 +68,7 @@ priv fn candidate(name: str, spans: std.sync.Channel<(str, u64, u64)>, work_s: i
 }
 
 test "a leader hands over at once when it finishes" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         scope {
             let a = fork { candidate("a", spans, 30) }
@@ -84,7 +84,7 @@ test "a leader hands over at once when it finishes" {
 }
 
 test "a leader that loses its network stops before the next one starts" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         scope {
             let a = fork { provide { kube.Server.Unplugged(20, 500, false) } { candidate("a", spans, 300) } }
@@ -101,7 +101,7 @@ test "a leader that loses its network stops before the next one starts" {
 }
 
 test "a leader whose calls hang stops before the next one starts" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         scope {
             let a = fork { provide { kube.Server.Unplugged(20, 500, true) } { candidate("a", spans, 300) } }
@@ -118,7 +118,7 @@ test "a leader whose calls hang stops before the next one starts" {
 }
 
 test "a short outage doesn't cost the lease" {
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         provide { kube.Server.Unplugged(10, 15, false) } { candidate("a", spans, 60) }
         let all = std.sync.Channel.into_vec(move spans)
@@ -171,7 +171,7 @@ priv layer kube.Server.SlowMaps: kube.Server needs { kube.Server, std.sys.Clock 
 test "nothing is called gone before the first list" {
     let asked: std.sync.Channel<(str, bool)> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move asked)
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
         let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
         let _ = maps.create(config("here"))?
@@ -261,7 +261,7 @@ priv layer kube.Server.SlowSecrets: kube.Server needs { kube.Server, std.sys.Clo
 test "reconcile waits for the cache, and finds each change in it" {
     let found: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move found)
-    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
         let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
         let _ = maps.create(config("x"))?
@@ -290,4 +290,100 @@ test "reconcile waits for the cache, and finds each change in it" {
     let all: Vec<str> = []
     while found.try_recv() is .Ok(x) { if all.is_empty() || all[all.len() - 1] != x { all.push(x.clone()) } }
     assert all == ["x=1", "x=2", "x=-"]
+}
+
+test "metrics come out as Prometheus reads them" {
+    provide { Metrics.Live } {
+        Metrics.add("jobs_total", label("kind", "a\"b\\c\nd"), 2)
+        Metrics.add("jobs_total", label("kind", "a\"b\\c\nd"), 3)
+        Metrics.set("depth", "", 7)
+        Metrics.set("depth", "", 4)
+        for ms in [3i64, 7, 7, 90_000] { Metrics.observe("took_seconds", label("c", "x"), std.time.millis(ms)) }
+        let lines = Metrics.text().split("\n")
+        for want in [
+            "# TYPE jobs_total counter", "jobs_total{kind=\"a\\\"b\\\\c\\nd\"} 5", "# TYPE depth gauge", "depth 4", "# TYPE took_seconds histogram",
+            "took_seconds_bucket{c=\"x\",le=\"0.005000000\"} 1", "took_seconds_bucket{c=\"x\",le=\"0.010000000\"} 3",
+            "took_seconds_bucket{c=\"x\",le=\"60.000000000\"} 3", "took_seconds_bucket{c=\"x\",le=\"+Inf\"} 4",
+            "took_seconds_sum{c=\"x\"} 90.017000000", "took_seconds_count{c=\"x\"} 4",
+        ] { assert lines.contains(want) }
+    }
+}
+
+test "a controller counts what it does" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Live } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        for name in ["good", "bad", "later"] { let _ = maps.create(config(name))? }
+        let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, name: "mine" }
+        race {
+            { run(c) { req, _ =>
+                let end: Result<Action, kube.Error> = match req.name {
+                    "bad" => .Err(.Invalid { detail: "no" }),
+                    "later" => .Ok(.RequeueAfter(std.time.seconds(3_600))),
+                    _ => .Ok(.Done),
+                }
+                end
+            }? },
+            // The bad one fails at once, then again after 200 to 240 ms.
+            { std.tasks.sleep(std.time.millis(300)) ?? () },
+        }
+        let lines = Metrics.text().split("\n")
+        for want in [
+            "controller_runtime_reconcile_total{controller=\"mine\",result=\"success\"} 1",
+            "controller_runtime_reconcile_total{controller=\"mine\",result=\"requeue_after\"} 1",
+            "controller_runtime_reconcile_total{controller=\"mine\",result=\"error\"} 2",
+            "controller_runtime_reconcile_errors_total{controller=\"mine\"} 2",
+            "controller_runtime_reconcile_time_seconds_count{controller=\"mine\"} 4", "workqueue_depth{controller=\"mine\"} 0",
+        ] { assert lines.contains(want) }
+    }
+}
+
+test "calls are spaced out after a burst" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, Metrics.Null } {
+        provide { Limited(10, 5, 0) } {
+            let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+            for _ in 0..5 { let _ = maps.get_opt("x")? }
+            assert std.sys.Clock.now() < 1_000_000
+            for _ in 0..10 { let _ = maps.get_opt("x")? }
+            let now = std.sys.Clock.now() / 1_000_000
+            assert now >= 990 && now <= 1_010
+            // The allowance builds up again, but never past the burst.
+            std.tasks.sleep(std.time.seconds(60)) ?? ()
+            let rested = std.sys.Clock.now()
+            for _ in 0..6 { let _ = maps.get_opt("x")? }
+            let took = (std.sys.Clock.now() - rested) / 1_000_000
+            assert took >= 90 && took <= 110
+        }
+    }
+}
+
+test "only what's safe is sent again" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, Metrics.Live } {
+        provide { Limited(1_000, 1_000, 2) } {
+            let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+            // Busy: the write waits as long as it's told, and goes through.
+            kube.Server.MemoryControl.fail_next(429, "TooManyRequests")
+            let _ = maps.create(config("a"))?
+            assert std.sys.Clock.now() >= 1_000_000_000
+            // A read survives a cut, and a write doesn't risk happening twice.
+            kube.Server.MemoryControl.fail_next(0, "cut")
+            assert maps.get_opt("a")?.is_some()
+            kube.Server.MemoryControl.fail_next(0, "cut")
+            let end: Result<kube.core.v1.ConfigMap, kube.Error> = try maps.create(config("b"))
+            assert end is .Err(.Transport { .. }) && maps.get_opt("b")?.is_none()
+            // It gives up in the end, and says why.
+            for _ in 0..3 { kube.Server.MemoryControl.fail_next(429, "TooManyRequests") }
+            let busy: Result<Option<kube.core.v1.ConfigMap>, kube.Error> = try maps.get_opt("a")
+            assert busy is .Err(.Api { code: 429, .. })
+            assert Metrics.text().contains("rest_client_requests_total{code=\"429\",method=\"POST\"} 1")
+        }
+    }
+}
+
+test "health and metrics have pages" {
+    provide { Metrics.Live, Endpoints } {
+        Metrics.set("depth", "", 3)
+        for path in ["/healthz", "/readyz"] { assert http.call_req(http.TestReq.get(path)).body_text()? == "ok" }
+        assert http.call_req(http.TestReq.get("/metrics")).body_text()?.contains("depth 3")
+        assert !http.call_req(http.TestReq.get("/secrets")).is_ok()
+    }
 }

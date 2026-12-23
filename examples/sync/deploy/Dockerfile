@@ -7,7 +7,7 @@ ENV PATH="/root/.blood/bin:$PATH"
 WORKDIR /src
 COPY . .
 # `generic` runs on any node, not only ones with this machine's CPU features.
-RUN BLOOD_CPU=generic blood build sync_operator.main -o /sync-operator
+RUN blood pkg fetch && BLOOD_CPU=generic blood build sync_operator.main -o /sync-operator
 
 # The same Debian, so glibc and OpenSSL match.
 FROM debian:trixie-slim
