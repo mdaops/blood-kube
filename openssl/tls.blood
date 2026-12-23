@@ -46,69 +46,193 @@ priv struct Conn {
     sent: u64,
 }
 
-priv struct Table { cap: http.TlsMintCap, conns: Vec<Option<Conn>> }
+priv struct Table {
+    cap: http.TlsMintCap,
+    conns: Vec<Option<Conn>>,
+    /// Closed by its user, and waiting to hear whether it can be used again.
+    resting: Option<Conn>,
+}
+
+/// Open connections that nobody is using, shared by every `openssl.Tls` that's given it.
+///
+/// All of them must be for the same server. End it with `Idle.close`.
+pub struct Idle { priv all: std.sync.Shared<std.sync.Mutex<Vec<Parked>>> }
+
+priv struct Parked {
+    conn: Conn,
+    /// Who we said we were. Another identity needs another connection.
+    identity: str,
+    since: u64,
+}
+
+/// Servers and load balancers close quiet connections after a minute or more, so stop well before.
+priv const IDLE_NS: u64 = 45_000_000_000
+
+/// The most to keep open.
+priv const IDLE_MAX: u64 = 8
+
+pub fn Idle.new() -> Idle { Idle { all: std.sync.Shared.new_mutex<Vec<Parked>>([]) } }
+
+pub fn Idle.share(idle: Idle) -> Idle { Idle { all: idle.all.share() } }
+
+/// How many there are right now.
+pub fn Idle.count(idle: Idle) -> u64 { std.sync.Shared.with_mutex<Vec<Parked>, u64>(idle.all) { mut v => v.len() } }
+
+/// Closes every connection in it, and lets go of it.
+pub fn Idle.close(move idle: Idle) needs { Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while take_idle(idle) is .Some(p) { finish(move p.conn) }
+    let Idle { all } = move idle
+    std.sync.Shared.release_mutex(move all)
+}
+
+/// The one used last, which is the likeliest to be alive.
+priv fn take_idle(idle: Idle) -> Option<Parked> {
+    std.sync.Shared.with_mutex<Vec<Parked>, Option<Parked>>(idle.all) { mut v => try { .Some(v.pop()?) } catch { _ => .None } }
+}
+
+/// Using a connection again. Whoever has an `openssl.Tls` can ask for this too.
+pub service Reuse {
+    /// An open connection to the server, if there is one that still works.
+    fn idle() -> Option<http.TlsStream>;
+    /// Says what to do with the connection that was closed last: keep it, or really close it. Call it
+    /// after every request.
+    fn settle(keep: bool);
+}
 
 pub layer Tls(move options: Options): http.Tls needs { Machine } {
-    let table: std.sync.Shared<std.sync.Mutex<Table>> = std.sync.Shared.new_mutex<Table>(Table { cap: http.TlsIssuer.next(), conns: [] })
+    let table: std.sync.Shared<std.sync.Mutex<Table>> = new_table()
 
-    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
-        let conn = start(options, fd, config)?
-        // On a failure here the caller still owns the socket, so only OpenSSL's part goes.
-        let done: Result<bool, http.ClientError> = try shake(mut conn, .None)
-        match done {
-            .Ok(true) => (),
-            .Ok(false) => {
-                Sys.ssl_free(conn.ssl)
-                fail tls_error(config.server_name, .Handshake, "TLS handshake timed out")
-            },
-            .Err(e) => {
-                Sys.ssl_free(conn.ssl)
-                fail e.clone()
-            },
-        }
-        http.TlsOpened { stream: keep(table, move conn), alpn: .Http11 }
-    }
-    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
-        keep(table, move start(options, fd, config)?)
-    }
-    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {
-        let slot = slot_of(table, s)?
-        let conn = take(table, slot)?
-        let done: Result<bool, http.ClientError> = try shake(mut conn, timeout_ns)
-        put_back(table, slot, move conn)
-        match done {
-            .Ok(yes) => if yes { .Some(.Http11) } else { .None },
-            .Err(e) => fail e.clone(),
-        }
-    }
-    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } {
-        let slot = slot_of(table, s)?
-        let conn = take(table, slot)?
-        let got: Result<Option<Vec<u8>>, http.ClientError> = try read(mut conn, max_bytes, timeout_ns)
-        put_back(table, slot, move conn)
-        match move got { .Ok(value) => move value, .Err(e) => fail e }
-    }
-    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } {
-        let slot = slot_of(table, s)?
-        let conn = take(table, slot)?
-        let put: Result<Option<u64>, http.ClientError> = try write(mut conn, data, timeout_ns)
-        put_back(table, slot, move conn)
-        match put { .Ok(n) => n, .Err(e) => fail e.clone() }
-    }
-    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
-        let slot = slot_of(table, s)?
-        let conn = take(table, slot)?
-        let open = conn.phase == .Open
-        let info = http.TlsPeerInfo { server_name: conn.name.clone(), alpn: .Http11 }
-        put_back(table, slot, move conn)
-        if !open { fail tls_error("", .Protocol, "the TLS handshake isn't done") }
-        info
-    }
+    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { connect_now(table, options, fd, config)? }
+    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { keep(table, move start(options, fd, config)?) }
+    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { shake_on(table, s, timeout_ns)? }
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, s, max_bytes, timeout_ns)? }
+    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, s, data, timeout_ns)? }
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { info_on(table, s)? }
+    fn close(move s: http.TlsStream) { if let_go(table, move s) is .Some(c) { finish(move c) } }
+}
+
+/// The same, but a closed connection rests until `Reuse.settle` says whether to keep it in `idle`.
+pub layer TlsReusing(move options: Options, idle: Idle): http.Tls, Reuse needs { Machine } {
+    let table: std.sync.Shared<std.sync.Mutex<Table>> = new_table()
+
+    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { connect_now(table, options, fd, config)? }
+    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { keep(table, move start(options, fd, config)?) }
+    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { shake_on(table, s, timeout_ns)? }
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, s, max_bytes, timeout_ns)? }
+    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, s, data, timeout_ns)? }
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { info_on(table, s)? }
     fn close(move s: http.TlsStream) {
-        let cap = std.sync.Shared.with_mutex(table) { mut t => t.cap }
-        let .Some(ids) = http.TlsStream.unpack(cap, move s) else { return }
-        let conn = try { take(table, ids.0.to_u64())? } catch { _ => return }
-        finish(move conn)
+        if let_go(table, move s) is .Some(c) {
+            // One that never worked, or has failed, is no use to anyone.
+            if c.phase != .Open { finish(move c); return }
+            if rest(table, .Some(move c)) is .Some(older) { finish(move older) }
+        }
+    }
+    fn idle() -> Option<http.TlsStream> {
+        while take_idle(idle) is .Some(p) {
+            if p.identity == identity_of(options) && still_good(mut p) { return .Some(keep(table, move p.conn)) }
+            finish(move p.conn)
+        }
+        .None
+    }
+    fn settle(keep: bool) {
+        let last = rest(table, .None)
+        if last is .Some(c) {
+            if !keep { finish(move c); return }
+            let parked = Parked { conn: move c, identity: identity_of(options), since: std.sys.Clock.now() }
+            if park(idle, move parked) is .Some(extra) { finish(move extra.conn) }
+        }
+    }
+}
+
+priv fn new_table() -> std.sync.Shared<std.sync.Mutex<Table>> { std.sync.Shared.new_mutex<Table>(Table { cap: http.TlsIssuer.next(), conns: [], resting: .None }) }
+
+priv fn connect_now(table: std.sync.Shared<std.sync.Mutex<Table>>, options: Options, fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened needs { Machine } fails { http.ClientError } {
+    let conn = start(options, fd, config)?
+    // On a failure here the caller still owns the socket, so only OpenSSL's part goes.
+    let done: Result<bool, http.ClientError> = try shake(mut conn, .None)
+    match done {
+        .Ok(true) => (),
+        .Ok(false) => {
+            Sys.ssl_free(conn.ssl)
+            fail tls_error(config.server_name, .Handshake, "TLS handshake timed out")
+        },
+        .Err(e) => {
+            Sys.ssl_free(conn.ssl)
+            fail e.clone()
+        },
+    }
+    http.TlsOpened { stream: keep(table, move conn), alpn: .Http11 }
+}
+
+priv fn shake_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, s)?
+    let conn = take(table, slot)?
+    let done: Result<bool, http.ClientError> = try shake(mut conn, timeout_ns)
+    put_back(table, slot, move conn)
+    match done {
+        .Ok(yes) => if yes { .Some(.Http11) } else { .None },
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn read_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, s)?
+    let conn = take(table, slot)?
+    let got: Result<Option<Vec<u8>>, http.ClientError> = try read(mut conn, max_bytes, timeout_ns)
+    put_back(table, slot, move conn)
+    match move got { .Ok(value) => move value, .Err(e) => fail e }
+}
+
+priv fn write_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, s)?
+    let conn = take(table, slot)?
+    let put: Result<Option<u64>, http.ClientError> = try write(mut conn, data, timeout_ns)
+    put_back(table, slot, move conn)
+    match put { .Ok(n) => n, .Err(e) => fail e.clone() }
+}
+
+priv fn info_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
+    let slot = slot_of(table, s)?
+    let conn = take(table, slot)?
+    let open = conn.phase == .Open
+    let info = http.TlsPeerInfo { server_name: conn.name.clone(), alpn: .Http11 }
+    put_back(table, slot, move conn)
+    if !open { fail tls_error("", .Protocol, "the TLS handshake isn't done") }
+    info
+}
+
+/// The connection behind a stream that's being closed.
+priv fn let_go(table: std.sync.Shared<std.sync.Mutex<Table>>, move s: http.TlsStream) -> Option<Conn> {
+    let cap = std.sync.Shared.with_mutex(table) { mut t => t.cap }
+    let .Some(ids) = http.TlsStream.unpack(cap, move s) else { return .None }
+    try { .Some(take(table, ids.0.to_u64())?) } catch { _ => .None }
+}
+
+/// Swaps the connection that's resting.
+priv fn rest(table: std.sync.Shared<std.sync.Mutex<Table>>, move c: Option<Conn>) -> Option<Conn> {
+    std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut t => std.mem.replace<Option<Conn>>(mut t.resting, move c) }
+}
+
+priv fn identity_of(o: Options) -> str { match o.identity { .Some(id) => id.certificate.clone(), .None => "" } }
+
+/// Whether an idle connection is young enough, and the server hasn't closed it or said something
+/// that nobody asked for.
+priv fn still_good(mut p: Parked) -> bool needs { Machine } {
+    if std.sys.Clock.now() - p.since > IDLE_NS { return false }
+    // `.None` means there's nothing to read yet.
+    let heard: Result<Option<Vec<u8>>, http.ClientError> = try read(mut p.conn, 1, .Some(0))
+    heard is .Ok(.None)
+}
+
+/// Adds a connection, and returns the oldest if that makes too many.
+priv fn park(idle: Idle, move p: Parked) -> Option<Parked> {
+    std.sync.Shared.with_mutex<Vec<Parked>, Option<Parked>>(idle.all) { mut v =>
+        v.push(move p)
+        if v.len() <= IDLE_MAX { return .None }
+        let oldest = v[0].clone()
+        v = v.slice(1, v.len())
+        .Some(oldest)
     }
 }
 

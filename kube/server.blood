@@ -66,7 +66,30 @@ priv fn watch_live(config: Config, req: Request, on_line: |str| -> bool) -> Watc
 /// One request over whichever TLS is provided, for writing a `kube.Server` of your own.
 pub fn call_with_tls(config: Config, req: Request) -> Reply needs { http.Tls, Network } fails { Error } {
     let wire = sign(config, to_http(config, req)?)?
-    try { exchange(config, wire)? } catch { e => fail Error.Transport { detail: e.describe() } }
+    try { exchange(config, wire, .None)?.0 } catch { e => fail Error.Transport { detail: e.describe() } }
+}
+
+/// One request that leaves its connection open if it can, on `idle` if there is one. The second value
+/// says whether the connection can be used again. Only for an `http.Tls` that knows what to do with a
+/// connection that isn't finished with, as `openssl.Tls` does.
+///
+/// A failure on an idle connection may only mean that the server had closed it.
+pub fn call_and_keep(config: Config, req: Request, move idle: Option<http.TlsStream>) -> (Reply, bool) needs { http.Tls, Network } fails { Error } {
+    let made: Result<http.ClientRequest, Error> = try to_keep(config, req)
+    match move made {
+        .Ok(wire) => try { exchange(config, wire, move idle)? } catch { e => fail Error.Transport { detail: e.describe() } },
+        .Err(e) => {
+            if move idle is .Some(s) { http.Tls.close(move s) }
+            fail e
+        },
+    }
+}
+
+priv fn to_keep(config: Config, req: Request) -> http.ClientRequest needs { std.sys.Fs } fails { Error } {
+    // Without a header of our own, Blood asks the server to close the connection.
+    let plain = to_http(config, req)?
+    let made = try { plain.with_header("Connection", "keep-alive")? } catch { _ => fail Error.Invalid { detail: "bad header" } }
+    sign(config, made)?
 }
 
 /// One watch, likewise.
@@ -109,13 +132,20 @@ priv fn to_http(config: Config, req: Request) -> http.ClientRequest fails { Erro
     } catch { _ => fail Error.Invalid { detail: "bad header" } }
 }
 
-priv fn exchange(config: Config, req: http.ClientRequest) -> Reply needs { http.Tls, Network } fails { http.ClientError } {
+priv fn exchange(config: Config, req: http.ClientRequest, move idle: Option<http.TlsStream>) -> (Reply, bool) needs { http.Tls, Network } fails { http.ClientError } {
     // Without this, Blood stops at 8 MB whatever the request says.
     let capped = http.StreamConfig { max_body_bytes: .Some(config.max_reply_bytes), ..stream_config(config) }
-    let s: http.HttpStream = http.HttpStream.open(req, capped)?
+    let s: http.HttpStream = match move idle {
+        .Some(open) => http.HttpStream.open_tls(move open, req, capped)?,
+        .None => http.HttpStream.open(req, capped)?,
+    }
     defer http.HttpStream.close(move s)
     let code = s.status().to_u64()
-    Reply { code, body: s.read_all_text()? }
+    // Without a length, only closing the connection says where the reply ends.
+    let measured = !(s.framing() is http.BodyFraming.UntilClose)
+    let closing = std.text.ascii_lower_str(s.header("connection") ?? "").contains("close")
+    let body = s.read_all_text()?
+    (Reply { code, body }, measured && !closing && s.minor() == 1 && s.is_done())
 }
 
 priv fn watch_lines(config: Config, req: http.ClientRequest, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Network } fails { Error } {

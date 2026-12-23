@@ -1,0 +1,268 @@
+/// Connections that are used again, against an HTTPS server inside the test.
+namespace kubeconfig
+
+/// What a test wants to know, and what it wants to happen.
+priv struct Notes {
+    /// What reached the server, such as `get a`.
+    seen: Vec<str>,
+    /// How many TLS connections were started.
+    dials: u64,
+    /// Cut the connection at the next write.
+    cut: bool,
+    /// Each answer, then how many connections were started so far and how many are idle.
+    story: Vec<str>,
+}
+
+priv struct Pad { raw: std.sync.Shared<std.sync.Mutex<Notes>> }
+
+priv fn Pad.now(p: Pad) -> Notes { std.sync.Shared.with_mutex<Notes, Notes>(p.raw) { mut n => n.clone() } }
+
+/// Answers like an API server would.
+priv layer Toy(pad: Pad): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/v1/namespaces/d/configmaps/{name}", 0)?
+        b.add(.Post, "/api/v1/namespaces/d/configmaps", 1)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let name = if req.route_id() == 0 { req.param(0) ?? "" } else { "" }
+        let what = if name.is_empty() { "create" } else { "get $name" }
+        std.sync.Shared.with_mutex(pad.raw) { mut n => n.seen.push(what.clone()) }
+        if name == "none" { return http.Response.status(404) }
+        let value = "x"
+        while name == "big" && value.len() < 300_000 { value.push(value.clone()) }
+        http.Response { status: 200, content_type: "application/json", headers: "", body: .Text("$name:$value") }
+    }
+}
+
+/// Counts connections, and cuts one when told to.
+priv layer Spy(pad: Pad): http.Tls needs { http.Tls } {
+    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
+        std.sync.Shared.with_mutex(pad.raw) { mut n => n.dials += 1 }
+        http.Tls.connect(fd, config)?
+    }
+    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
+        std.sync.Shared.with_mutex(pad.raw) { mut n => n.dials += 1 }
+        http.Tls.connect_start(fd, config)?
+    }
+    fn handshake_within(s: http.TlsStream, t: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { http.Tls.handshake_within(s, t)? }
+    fn read_within(s: http.TlsStream, n: u64, t: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { http.Tls.read_within(s, n, t)? }
+    fn write_some_within(s: http.TlsStream, data: [u8], t: Option<u64>) -> Option<u64> fails { http.ClientError } {
+        let now = std.sync.Shared.with_mutex<Notes, bool>(pad.raw) { mut n => std.mem.replace<bool>(mut n.cut, false) }
+        if now { fail http.ClientError.Request { method: .Get, url: "", kind: .Tls { kind: .Closed, detail: "cut by the test" } } }
+        http.Tls.write_some_within(s, data, t)?
+    }
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { http.Tls.peer_info(s)? }
+    fn close(move s: http.TlsStream) { http.Tls.close(move s) }
+}
+
+/// A clock that's a minute ahead.
+priv layer Later: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + 60_000_000_000 }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv fn key(tag: u8) -> [u8; 32] {
+    let k: [u8; 32] = [0; 32]
+    k[0] = tag
+    k[31] = tag
+    k
+}
+
+priv fn serial(tag: u8) -> [u8; 16] {
+    let s: [u8; 16] = [0; 16]
+    s[0] = 128
+    s[15] = tag
+    s
+}
+
+priv fn valid() -> tls.CertValidity {
+    tls.CertValidity { not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }, not_after: std.time.Timestamp { ns: 2_500_000_000_000_000_000 } }
+}
+
+priv fn root() -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority { common_name: "kubeconfig test root", key: key(1), serial: serial(0), validity: valid() })?
+}
+
+priv fn server_side() -> tls.TlsServer fails { tls.CertWriteError, tls.ServerConfigError } {
+    let ca = root()?
+    let leaf = tls.cert_leaf_p256("127.0.0.1", valid(), ca.view_of(), key(1), key(2), serial(1))?
+    let chain = tls.cert_pem(leaf.view_of())
+    let id = tls.ServerIdentity.from_pem(chain.view_of(), tls.p256_pkcs8_pem(key(2))?.view_of(), ["localhost"])?
+    tls.TlsServer.from_config(tls.ServerConfig { identities: [id], alpn: ["http/1.1"] })?
+}
+
+priv bundle Real = { openssl.Sys, kube.Network, std.sys.Random, std.tasks.Tasks }
+
+/// Where to connect, and what to trust.
+priv struct Place { config: kube.Config, tls: openssl.Options }
+
+/// Serves while `client` runs on the caller's task.
+priv fn with_server(limits: http.Config, pad: Pad, client: |Place, openssl.Idle| -> ()) needs { Real } fails { std.sync.ChannelClosed, tls.CertWriteError } {
+    let ca = root()?
+    let trusted = std.bytes.to_str(tls.cert_pem(ca.view_of()).view_of()) ?? ""
+    let up: std.sync.Channel<http.ServerHandle> = std.sync.Channel.new(1)
+    let idle = openssl.Idle.new()
+    defer openssl.Idle.close(move idle)
+    let end: Result<(), std.sync.ChannelClosed> = scope {
+        let serving = fork {
+            serve(limits, pad, up)
+            // If it never came up, this ends the wait below.
+            std.sync.Channel.close(up)
+        }
+        let end: Result<(), std.sync.ChannelClosed> = try {
+            let handle = up.recv()?
+            let place = Place { config: kube.Config { base: "https://127.0.0.1:${handle.port()}", auth: .Token("t") }, tls: openssl.Options { roots: .Pem(trusted.clone()) } }
+            client(place, idle)
+            handle.shutdown()
+            http.ServerHandle.release(move handle)
+        }
+        std.tasks.Task.join_ok(move serving)
+        end
+    }
+    std.sync.Channel.close_drain(move up) { move h => http.ServerHandle.release(move h) }
+    if end is .Err(e) { fail e.clone() }
+}
+
+priv fn serve(limits: http.Config, pad: Pad, up: std.sync.Channel<http.ServerHandle>) needs { Real } {
+    try {
+        let (server, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(http.ServerConfig { config: limits.clone(), drain_ms: 200 })?
+        match up.try_send(move handle) {
+            .Ok(_) => (),
+            .Err(.Full { item }) | .Err(.Closed { item }) => http.ServerHandle.release(move item),
+        }
+        serve_on(move server, pad)
+    } catch { _ => () }
+}
+
+priv fn serve_on(move server: http.BoundServer, pad: Pad) needs { Real } {
+    let side = try { server_side()? } catch { _ => { server.close(); return } }
+    provide { Toy(pad), http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        try { server.run_tls(move side)? } catch { _ => () }
+    }
+}
+
+priv fn new_pad() -> Pad { Pad { raw: std.sync.Shared.new_mutex<Notes>(Notes { seen: [], dials: 0, cut: false, story: [] }) } }
+
+priv fn end_pad(move p: Pad) {
+    let Pad { raw } = move p
+    std.sync.Shared.release_mutex(move raw)
+}
+
+/// One request, the way `Server` makes it. Notes the reply's code and how long its body is, or `failed`.
+priv fn ask(place: Place, idle: openssl.Idle, pad: Pad, verb: kube.Verb, name: str) needs { openssl.Sys, kube.Network } {
+    let path = if name.is_empty() { "/api/v1/namespaces/d/configmaps" } else { "/api/v1/namespaces/d/configmaps/$name" }
+    let req = kube.Request { verb, path, body: if verb == .Get { "" } else { "{}" } }
+    let got = provide { openssl.TlsReusing(place.tls.clone(), idle) } { provide { Spy(pad) } {
+        try {
+            let r = call_reusing(place.config, req)?
+            "${r.code} ${r.body.len()}"
+        } catch { e => if e is .Transport { .. } { "failed" } else { e.describe() } }
+    } }
+    let left = idle.count()
+    std.sync.Shared.with_mutex(pad.raw) { mut n => n.story.push("$got, ${n.dials}, $left") }
+}
+
+priv fn cut_next(pad: Pad) { std.sync.Shared.with_mutex(pad.raw) { mut n => n.cut = true } }
+
+priv fn wait_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+test "one connection serves call after call, whatever the answers" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        with_server(http.Config {}, pad) { place, idle =>
+            ask(place, idle, pad, .Get, "a")
+            ask(place, idle, pad, .Get, "none")
+            ask(place, idle, pad, .Create, "")
+            ask(place, idle, pad, .Get, "big")
+            ask(place, idle, pad, .Get, "b")
+        }?
+    }
+    assert pad.now().story == ["200 3, 1, 1", "404 10, 1, 1", "200 2, 1, 1", "200 524292, 1, 1", "200 3, 1, 1"]
+    assert pad.now().seen == ["get a", "get none", "create", "get big", "get b"]
+}
+
+test "a server that closes after two requests is taken at its word" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        // Writes, because those aren't tried again.
+        with_server(http.Config { max_requests: 2 }, pad) { place, idle => for _ in 0..5 { ask(place, idle, pad, .Create, "") } }?
+    }
+    assert pad.now().story == ["200 2, 1, 1", "200 2, 1, 0", "200 2, 2, 1", "200 2, 2, 0", "200 2, 3, 1"]
+}
+
+test "a connection that the server closed, or that's too old, isn't used" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        with_server(http.Config { idle_ms: 200, linger_ms: 50 }, pad) { place, idle =>
+            ask(place, idle, pad, .Create, "")
+            std.sys.Clock.sleep(std.time.millis(600))
+            ask(place, idle, pad, .Create, "")
+        }?
+        with_server(http.Config {}, pad) { place, idle =>
+            ask(place, idle, pad, .Create, "")
+            provide { Later } { ask(place, idle, pad, .Create, "") }
+        }?
+    }
+    assert pad.now().story == ["200 2, 1, 1", "200 2, 2, 1", "200 2, 3, 1", "200 2, 4, 1"]
+}
+
+test "when a connection dies as we send, a read is sent again and a write isn't" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        with_server(http.Config {}, pad) { place, idle =>
+            ask(place, idle, pad, .Get, "a")
+            cut_next(pad)
+            ask(place, idle, pad, .Get, "b")
+            cut_next(pad)
+            ask(place, idle, pad, .Create, "")
+            // On a new connection the network is what's broken, so not even a read is sent again.
+            cut_next(pad)
+            ask(place, idle, pad, .Get, "c")
+        }?
+    }
+    assert pad.now().story == ["200 3, 1, 1", "200 3, 2, 1", "failed, 2, 0", "failed, 3, 0"]
+    assert pad.now().seen == ["get a", "get b"]
+}
+
+test "other credentials get a connection of their own" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        with_server(http.Config {}, pad) { place, idle =>
+            ask(place, idle, pad, .Get, "a")
+            let other = Place { config: place.config.clone(), tls: openssl.Options { identity: .Some(someone()), ..place.tls.clone() } }
+            ask(other, idle, pad, .Get, "b")
+            ask(other, idle, pad, .Get, "c")
+        }?
+    }
+    assert pad.now().story == ["200 3, 1, 1", "200 3, 2, 1", "200 3, 2, 1"]
+}
+
+priv fn someone() -> openssl.Identity {
+    let ca = root() ?? []
+    let leaf = tls.cert_leaf_p256("someone", valid(), ca.view_of(), key(1), key(3), serial(2)) ?? []
+    let pem = tls.p256_pkcs8_pem(key(3)) ?? []
+    openssl.Identity { certificate: std.bytes.to_str(tls.cert_pem(leaf.view_of()).view_of()) ?? "", key: std.bytes.to_str(pem.view_of()) ?? "" }
+}
+
+test "many tasks at once share a few connections" {
+    let pad = new_pad()
+    defer end_pad(move pad)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, openssl.Sys } {
+        with_server(http.Config {}, pad) { place, idle => for _ in 0..3 {
+            let _ = std.tasks.all_n<(), str>(12, 12) { i =>
+                ask(place, idle, pad, .Get, "n${i % 10}")
+                .Ok(())
+            }
+        } }?
+    }
+    let n = pad.now()
+    assert n.seen.len() == 36 && n.dials < 36
+    for line in n.story { assert line.starts_with("200 4, ") && !line.ends_with(", 9") }
+}

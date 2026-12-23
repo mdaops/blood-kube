@@ -7,6 +7,10 @@ it.
 It is a thin binding to `libssl` and `libcrypto`. The C functions it may call are listed in
 [`package.blood`](package.blood).
 
+- `Tls` closes each connection when you're done with it.
+- `TlsReusing` can keep it in an `Idle` for next time: call `Reuse.idle` before a request and `Reuse.settle` after it.
+  [`kubeconfig/server.blood`](../kubeconfig/server.blood) shows how.
+
 ## Requirements
 
 - OpenSSL 3: `libssl-dev` to build, `libssl` at run time.
@@ -15,4 +19,3 @@ It is a thin binding to `libssl` and `libcrypto`. The C functions it may call ar
 ## Limits
 
 - Client side only.
-- It hasn't had mutation checks (planted bugs) like the rest of the repo.
