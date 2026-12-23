@@ -121,7 +121,7 @@ Each package's README lists its own limits.
 
 ## Roadmap
 
-1. Pod logs, scale and eviction, then exec and port-forward.
+1. Exec and port-forward.
 2. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
 3. One cache shared by several controllers, as in Go's `Manager`.
 4. Connection reuse.

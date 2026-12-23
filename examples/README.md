@@ -12,6 +12,7 @@ use a throwaway cluster, such as one from `kind create cluster`.
 ```sh
 sh examples/sync/e2e.sh
 sh examples/site/e2e.sh
+sh examples/site-local/pods-e2e.sh      # needs real nodes, so not kwok
 ```
 
 ## Running `site` in a pod

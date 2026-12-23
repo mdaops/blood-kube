@@ -3,6 +3,7 @@
 ///
 ///     demo-local scenario [--context NAME] [--namespace NAME]
 ///     demo-local operator [--context NAME] [--namespace NAME]
+///     demo-local pods [--context NAME] [--namespace NAME]     see pods-e2e.sh
 namespace demo_local
 
 pub fn main() -> u8 {
@@ -19,7 +20,8 @@ pub fn main() -> u8 {
                         std.sys.Stdio.write_out("$text\n") ?? ()
                     },
                     "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local")? },
-                    _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator [--context NAME] [--namespace NAME]" },
+                    "pods" => for line in pods(ns)? { std.sys.Stdio.write_out("$line\n") ?? () },
+                    _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator|pods [--context NAME] [--namespace NAME]" },
                 }
             }
             0
@@ -30,6 +32,31 @@ pub fn main() -> u8 {
             },
         }
     }
+}
+
+/// Scales, restarts and evicts the Deployment `talk`, and reads the logs of its pods.
+priv fn pods(ns: str) -> Vec<str> needs { kube.Server, std.sys.Clock } fails { kube.Error } {
+    let out: Vec<str> = []
+    let talk: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
+    let all: kube.Api<kube.core.v1.Pod> = kube.Api.namespaced(ns)
+    let before = talk.scale("talk")?
+    out.push("copies: ${before.spec.replicas}")
+    let mine = all.list_all(kube.ListOptions { label_selector: before.status.selector.clone(), ..std.Default.default() })?.items
+    if mine.is_empty() { fail .Invalid { detail: "talk has no pods" } }
+    let name = mine[0].metadata.name.clone()
+    out.push("last line: ${all.logs(name, kube.LogOptions { tail: .Some(1) })?.trim()}")
+    let heard: u64 = 0
+    let end = all.follow_logs(name, kube.LogOptions { tail: .Some(0) }) { line =>
+        if line == "tick" { heard += 1 }
+        heard < 3
+    }?
+    out.push("followed: $heard, ${if end == .Stopped { "stopped" } else { "closed" }}")
+    all.evict(name)?
+    let left = all.get_opt(name)?
+    out.push("evicted: ${match left { .Some(p) => p.metadata.is_deleting(), .None => true }}")
+    out.push("asked for: ${talk.set_scale("talk", 2)?.spec.replicas}")
+    let _ = talk.restart("talk")?
+    out
 }
 
 priv fn option(args: Vec<str>, name: str) -> Option<str> {

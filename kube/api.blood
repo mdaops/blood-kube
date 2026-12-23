@@ -293,6 +293,9 @@ priv fn Api.collection<K>(a: Api<K>) -> str fails { Error } {
     "$path/${r.plural}"
 }
 
+/// Below one object, such as `.../deployments/web/scale`.
+priv fn sub_path<K>(a: Api<K>, name: str, sub: str) -> str fails { Error } { "${a.path_of(name)?}/$sub" }
+
 /// The collection, for calls that act on one object.
 priv fn Api.writable_collection<K>(a: Api<K>) -> str fails { Error } {
     if a.resource.scope == .Namespaced && a.ns.is_none() {
