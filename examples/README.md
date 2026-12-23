@@ -22,6 +22,6 @@ sh examples/site-local/pods-e2e.sh      # needs real nodes, so not kwok
 ```sh
 docker build -f examples/site/deploy/Dockerfile -t kube-demo .
 kind load docker-image kube-demo
-kubectl apply -f examples/site/site-crd.yaml -f examples/site/deploy/rbac.yaml
+kubectl apply -f examples/site/site-crd.json -f examples/site/deploy/rbac.yaml
 kubectl apply -f examples/site/deploy/job.yaml && kubectl logs -f job/kube-demo
 ```

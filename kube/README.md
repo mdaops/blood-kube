@@ -32,8 +32,30 @@ let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
 [`generated/`](generated/) holds the 29 kinds listed in [`types.txt`](types.txt) and everything inside them, 317 types
 in all. They are tested against the filled-in samples Kubernetes uses for its own.
 
-Any type of your own works: derive `std.Json` and add two short `impl`s, as in
-[`examples/site/site.blood`](../examples/site/site.blood). Generate more with [`kube-gen`](../kube-gen/).
+Generate more with [`kube-gen`](../kube-gen/), for your cluster's version or from any CRD.
+
+## Your own types
+
+Derive `std.Json` and add two short `impl`s, as in [`examples/site/site.blood`](../examples/site/site.blood). Derive
+`kube.Schema` too, and `kube.crd<Site>(...)` writes the CustomResourceDefinition, as Go's `controller-gen` and kube-rs's
+`CustomResource` do:
+
+```rust
+/// Doc comments become what `kubectl explain` shows.
+@derive(std.Json, Eq, kube.Schema)
+pub struct SiteSpec {
+    /// The name it answers to.
+    @kube.Schema(pattern: "^[a-z.]+$", immutable: true) pub host: str,
+    @kube.Schema(min: 0, max: 50) pub replicas: i64 = 1,
+}
+```
+
+- A field is required unless it has a default or is an `Option`. An enum whose variants hold nothing becomes a list of
+  choices.
+- A field renamed for JSON needs `@kube.Schema(rename: "podIP")` as well as `@std.Json(rename: "podIP")`, because one
+  derive can't see the other's settings. `kube.schema_fits(example)` in a test catches a mismatch.
+- Types that `kube-gen` wrote don't have a schema yet. Use `kube.Json` for a field that holds one.
+- There is one version per CRD, and no conversion between versions.
 
 ## Connecting
 
@@ -65,7 +87,7 @@ from Kubernetes 1.38 (in [`testdata/`](testdata/)). To repeat that recording on 
 deletes `demo-*` objects):
 
 ```sh
-kubectl apply -f examples/site/site-crd.yaml
+kubectl apply -f examples/site/site-crd.json
 kubectl proxy --port=8001 &
 blood build demo.main -o ./kube-demo && ./kube-demo http://127.0.0.1:8001 default
 ```

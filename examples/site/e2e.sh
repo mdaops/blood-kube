@@ -43,7 +43,7 @@ hosts() { k get pods -l site=shop --field-selector=status.phase=Running -o 'json
 left() { k get deployments,pods,configmaps -o name | grep -cE '/shop' || :; }
 
 blood build demo_local.main -o "$dir/demo" >/dev/null
-kubectl apply -f examples/site/site-crd.yaml >/dev/null
+kubectl apply -f examples/site/site-crd.json >/dev/null
 kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
 kubectl create namespace $ns >/dev/null
 DEMO_OPERATOR=e2e "$dir/demo" operator --namespace $ns 2>"$dir/operator.log" & op=$!
@@ -55,6 +55,10 @@ metadata: {name: shop}
 spec: {host: shop.example, replicas: 3}
 Y
 eventually "a new Site becomes ready" true ready
+eventually "kubectl shows its columns" "shop shop.example true" sh -c "kubectl -n $ns get site shop --no-headers | awk '{print \$1, \$2, \$3}'"
+eventually "and explains its fields" 1 sh -c 'kubectl explain site.spec.replicas | grep -c "How many pods to run"'
+if k patch site shop --type=merge -p '{"spec":{"replicas":-1}}' >/dev/null 2>&1; then echo "FAIL  it took -1 replicas"; exit 1; fi
+echo "ok    a value out of range is refused"
 eventually "with 3 pods" 3 available
 k patch site shop --type=merge -p '{"spec":{"replicas":5}}' >/dev/null
 eventually "scales to 5" 5 available

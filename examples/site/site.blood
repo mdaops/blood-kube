@@ -1,18 +1,29 @@
-/// A custom resource. `site-crd.yaml` tells a real cluster about it.
+/// A custom resource. `site-crd.json`, which is written from it, tells a real cluster about it:
+///
+///     demo-local crd > examples/site/site-crd.json
 namespace demo
 
-@derive(std.Json, Eq)
+/// A web site: a Deployment, its settings and a DNS record.
+@derive(std.Json, Eq, kube.Schema)
 pub struct Site {
     pub metadata: kube.ObjectMeta,
     pub spec: SiteSpec,
     @std.Json(omit_empty: true) pub status: Option<SiteStatus> = .None,
 }
 
-@derive(std.Json, Eq)
-pub struct SiteSpec { pub host: str, pub replicas: i64 = 1 }
+@derive(std.Json, Eq, kube.Schema)
+pub struct SiteSpec {
+    /// The name it answers to.
+    pub host: str,
+    /// How many pods to run.
+    @kube.Schema(min: 0) pub replicas: i64 = 1,
+}
 
-@derive(std.Json, Eq)
-pub struct SiteStatus { pub ready: bool }
+@derive(std.Json, Eq, kube.Schema)
+pub struct SiteStatus {
+    /// Whether every pod is up.
+    pub ready: bool,
+}
 
 impl kube.Object for Site { fn metadata(x: Site) -> kube.ObjectMeta { x.metadata.clone() } }
 
@@ -20,4 +31,9 @@ impl kube.Resource for Site {
     fn resource_type() -> kube.ResourceType {
         kube.ResourceType { group: "example.com", version: "v1", kind: "Site", plural: "sites", scope: .Namespaced }
     }
+}
+
+/// What `site-crd.json` should hold.
+pub fn site_crd() -> str {
+    kube.crd<Site>(kube.CrdOptions { columns: [("Host", "string", ".spec.host"), ("Ready", "boolean", ".status.ready")] })
 }

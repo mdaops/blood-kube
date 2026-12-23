@@ -26,4 +26,4 @@ kubectl get crd certificates.cert-manager.io -o yaml > certificates.yaml
 
 - Generate everything that shares types in one run, because each run is separate.
 - A broken generated file in the workspace stops `kube-gen` itself from building. Delete it and generate again.
-- It reads CRDs but can't write them from Blood types yet.
+- It only goes from CRDs to Blood. For the other way, see [`kube.crd`](../kube/#your-own-types).

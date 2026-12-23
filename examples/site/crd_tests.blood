@@ -1,0 +1,10 @@
+/// The CRD in the repository against the type it was written from.
+namespace demo
+
+test "site-crd.json is up to date, and fits the type" {
+    provide { std.sys.Host } {
+        // If this fails, write it again: see site.blood.
+        assert std.sys.Fs.read_text("examples/site/site-crd.json")?.trim() == site_crd().trim()
+    }
+    kube.schema_fits(Site { metadata: kube.ObjectMeta.named("a"), spec: SiteSpec { host: "a" }, status: .Some(SiteStatus { ready: true }) })?
+}

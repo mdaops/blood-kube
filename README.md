@@ -45,7 +45,8 @@ let all = maps.list_all(std.Default.default())?
 let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
 ```
 
-Your own types work too: derive `std.Json` and add two short `impl`s. For types only known at run time,
+Your own types work too: derive `std.Json` and add two short `impl`s. Derive `kube.Schema` as well, and
+[`kube.crd`](kube/#your-own-types) writes the CustomResourceDefinition. For types only known at run time,
 `kube.Api.dynamic` keeps the raw JSON. See [`kube/`](kube/).
 
 ### Controller
@@ -115,17 +116,15 @@ Not yet tested: login commands against real EKS, GKE or AKS.
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
 - One connection per call, with no pooling.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.
-- Nothing writes a CRD from a Blood type yet.
 
 Each package's README lists its own limits.
 
 ## Roadmap
 
 1. Exec and port-forward.
-2. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
-3. One cache shared by several controllers, as in Go's `Manager`.
-4. Connection reuse.
-5. Leader election proved with Blood's `verify` model checker.
+2. One cache shared by several controllers, as in Go's `Manager`.
+3. Connection reuse.
+4. Leader election proved with Blood's `verify` model checker.
 
 ## Licence
 

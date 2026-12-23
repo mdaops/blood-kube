@@ -4,11 +4,16 @@
 ///     demo-local scenario [--context NAME] [--namespace NAME]
 ///     demo-local operator [--context NAME] [--namespace NAME]
 ///     demo-local pods [--context NAME] [--namespace NAME]     see pods-e2e.sh
+///     demo-local crd                                          prints site-crd.json
 namespace demo_local
 
 pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
         let args = std.os.args()
+        if args.get_cloned(0) == .Some("crd") {
+            std.sys.Stdio.write_out("${demo.site_crd()}\n") ?? ()
+            return 0
+        }
         let context = option(args, "--context")
         try {
             let c = kubeconfig.load(context)?
