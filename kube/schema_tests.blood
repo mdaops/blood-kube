@@ -1,0 +1,67 @@
+/// CRDs written from types. `examples/site/e2e.sh` gives one to a real API server.
+namespace kube
+
+@derive(std.Json, Eq, kube.Schema)
+priv enum Tier { Free, Paid }
+
+/// How a "shop" should be.
+@derive(std.Json, Eq, kube.Schema)
+priv struct ShopSpec {
+    /// Where it answers.
+    @kube.Schema(pattern: "^[a-z.]+$", immutable: true) host: str,
+    @kube.Schema(min: 1, max: 9) copies: u64 = 1,
+    tier: Tier = .Free,
+    note: Option<str> = .None,
+    labels: Map<str, str>,
+    @std.Json(rename: "extraPorts") @kube.Schema(rename: "extraPorts") extra_ports: Vec<i32>,
+    anything: Json = Json { json: "{}" },
+}
+
+@derive(std.Json, Eq, kube.Schema)
+priv struct ShopStatus { ready: bool }
+
+@derive(std.Json, Eq, kube.Schema)
+priv struct Shop { metadata: ObjectMeta, spec: ShopSpec, status: Option<ShopStatus> = .None }
+
+impl Resource for Shop {
+    fn resource_type() -> ResourceType { ResourceType { group: "example.com", version: "v1", kind: "Shop", plural: "shops", scope: .Namespaced } }
+}
+
+/// Its mistake is that only one of the two knows the real name.
+@derive(std.Json, Eq, kube.Schema)
+priv struct Wrong { @std.Json(rename: "podIP") pod_ip: str }
+
+priv fn part(v: std.json.Value, path: str) -> str {
+    let now = v.clone()
+    for key in path.split("/") { now = field_of(now, key) ?? .Null }
+    now.encode()
+}
+
+test "a type describes itself" {
+    let v = std.json.decode<std.json.Value>(Schema.schema<ShopSpec>())?
+    assert part(v, "type") == "\"object\"" && part(v, "description") == "\"How a \\\"shop\\\" should be.\""
+    assert part(v, "required") == "[\"host\",\"labels\",\"extraPorts\"]"
+    assert part(v, "properties/host") == "{\"type\":\"string\",\"description\":\"Where it answers.\",\"pattern\":\"^[a-z.]+$\",\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"host can't change\"}]}"
+    assert part(v, "properties/copies") == "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1,\"maximum\":9}"
+    assert part(v, "properties/tier") == "{\"type\":\"string\",\"enum\":[\"Free\",\"Paid\"]}"
+    assert part(v, "properties/note") == "{\"type\":\"string\"}"
+    assert part(v, "properties/labels") == "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}"
+    assert part(v, "properties/extraPorts") == "{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"format\":\"int32\"}}"
+    assert part(v, "properties/anything") == "{\"x-kubernetes-preserve-unknown-fields\":true}"
+}
+
+test "a CRD says where the type lives" {
+    let v = std.json.decode<std.json.Value>(crd<Shop>(CrdOptions { short_names: ["sh"], columns: [("Host", "string", ".spec.host")] }))?
+    assert part(v, "metadata/name") == "\"shops.example.com\""
+    assert part(v, "spec/names") == "{\"kind\":\"Shop\",\"plural\":\"shops\",\"singular\":\"shop\",\"shortNames\":[\"sh\"]}"
+    let text = part(v, "spec/versions")
+    assert text.contains("\"subresources\":{\"status\":{}}") && text.contains("\"jsonPath\":\".spec.host\"") && text.contains("creationTimestamp")
+}
+
+test "a name that only one of the two knows is caught" {
+    let data: Map<str, str> = Map.new()
+    data.insert("any", "thing")
+    let spec = ShopSpec { host: "a.b", tier: .Paid, note: .Some("n"), labels: data, extra_ports: [1], anything: Json { json: "{\"x\":{\"y\":1}}" } }
+    schema_fits(Shop { metadata: ObjectMeta.named("a"), spec, status: .Some(ShopStatus { ready: true }) })?
+    assert try { schema_fits(Wrong { pod_ip: "1" })?; false } catch { e => e.describe().contains(".podIP") }
+}

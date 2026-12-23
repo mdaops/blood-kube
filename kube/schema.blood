@@ -1,0 +1,201 @@
+/// CustomResourceDefinitions written from Blood types, so a type is described only once.
+///
+///     /// A web site.
+///     @derive(std.Json, kube.Schema)
+///     pub struct SiteSpec {
+///         /// Where it answers.
+///         pub host: str,
+///         @kube.Schema(min: 0, max: 50) pub replicas: i64 = 1,
+///     }
+///
+/// Doc comments become the descriptions that `kubectl explain` shows. A field with no default that
+/// isn't an `Option` is required.
+namespace kube
+
+/// What `@kube.Schema(...)` on a field or an enum's variant can say. The server enforces the limits.
+pub struct SchemaAttrs {
+    /// The name in JSON. A derive can't see `@std.Json(rename: ...)`, so say it here too, and check
+    /// that they agree with `schema_fits`.
+    pub rename: str = "",
+    /// The smallest number allowed.
+    pub min: i64 = 0,
+    /// The largest number allowed.
+    pub max: i64 = 0,
+    /// A regular expression that text has to match.
+    pub pattern: str = "",
+    /// Whether the field can never change once it's set.
+    pub immutable: bool = false,
+}
+
+/// A type that can describe itself as an OpenAPI schema, in JSON.
+@deriver(derive_schema, attrs: SchemaAttrs, uses: [schema_start, schema_field, schema_end, schema_value, schema_choice])
+pub trait Schema {
+    fn schema() -> str;
+}
+
+impl Schema for str { fn schema() -> str { "{\"type\":\"string\"}" } }
+
+impl Schema for bool { fn schema() -> str { "{\"type\":\"boolean\"}" } }
+
+impl Schema for i64 { fn schema() -> str { "{\"type\":\"integer\",\"format\":\"int64\"}" } }
+
+impl Schema for i32 { fn schema() -> str { "{\"type\":\"integer\",\"format\":\"int32\"}" } }
+
+impl Schema for u64 { fn schema() -> str { "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":0}" } }
+
+impl Schema for u32 { fn schema() -> str { "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":0,\"maximum\":4294967295}" } }
+
+impl Schema for f64 { fn schema() -> str { "{\"type\":\"number\"}" } }
+
+impl<T: Schema> Schema for Option<T> { fn schema() -> str { Schema.schema<T>() } }
+
+impl<T: Schema> Schema for Vec<T> { fn schema() -> str { "{\"type\":\"array\",\"items\":${Schema.schema<T>()}}" } }
+
+impl<T: Schema> Schema for Map<str, T> { fn schema() -> str { "{\"type\":\"object\",\"additionalProperties\":${Schema.schema<T>()}}" } }
+
+/// The server knows this one already.
+impl Schema for ObjectMeta { fn schema() -> str { "{\"type\":\"object\"}" } }
+
+/// Anything at all, kept as it is.
+impl Schema for Json { fn schema() -> str { "{\"x-kubernetes-preserve-unknown-fields\":true}" } }
+
+/// A struct's schema as far as it has got. What derived code calls has to be public.
+pub struct SchemaDraft { doc: str, fields: Vec<str>, required: Vec<str> }
+
+pub fn schema_start(doc: str) -> SchemaDraft { SchemaDraft { doc: doc.clone(), fields: [], required: [] } }
+
+/// `extra` is a JSON object with more to say about the field, which wins over what the type says.
+pub fn schema_field<T: Schema>(d: SchemaDraft, name: str, required: bool, extra: str) -> SchemaDraft {
+    let next = d.clone()
+    let all = std.json.decode<std.json.Value>(Schema.schema<T>()) ?? std.json.Value.Null
+    let more = std.json.decode<std.json.Value>(extra) ?? std.json.Value.Null
+    for key in keys_of(more) { if field_of(more, key) is .Some(v) { all = with(all, key, v) } }
+    next.fields.push("${std.json.encode(name)}:${all.encode()}")
+    if required { next.required.push(std.json.encode(name)) }
+    next
+}
+
+pub fn schema_end(d: SchemaDraft) -> str {
+    let out = "{\"type\":\"object\""
+    if !d.doc.is_empty() { out.push(",\"description\":${std.json.encode(d.doc)}") }
+    if !d.required.is_empty() { out.push(",\"required\":[${std.text.join(d.required, ",")}]") }
+    "$out,\"properties\":{${std.text.join(d.fields, ",")}}}"
+}
+
+pub fn schema_value(d: SchemaDraft, name: str) -> SchemaDraft {
+    let next = d.clone()
+    next.fields.push(std.json.encode(name))
+    next
+}
+
+pub fn schema_choice(d: SchemaDraft) -> str { "{\"type\":\"string\",\"enum\":[${std.text.join(d.fields, ",")}]}" }
+
+pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_schema(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+priv fn build_schema(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let start = std.meta.declared_use(s, "kube.schema_start")?
+    let field = std.meta.declared_use(s, "kube.schema_field")?
+    let value = std.meta.declared_use(s, "kube.schema_value")?
+    let doc = std.meta.str_lit(mut b, info.doc)
+    let draft = std.meta.fn_call(mut b, start, [std.meta.read_arg(doc)])
+    let end = match info.shape {
+        std.meta.DefShape.Struct { linear: false, fields } => {
+            for f in fields {
+                let name = std.meta.attr_str(f.attrs, "rename", "")?
+                if name.is_empty() { name = f.name.clone() }
+                let optional = !(f.default is std.meta.Default.Required) || std.meta.instance_item(s, f.ty, "std.Option") is .Some(_)
+                let args: Vec<std.meta.CallArg> = [
+                    std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut b, name)),
+                    std.meta.read_arg(std.meta.bool_lit(mut b, !optional)), std.meta.read_arg(std.meta.str_lit(mut b, extras(f)?)),
+                ]
+                draft = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: field, type_args: [f.ty], has_member: false, member: "", args })
+            }
+            std.meta.declared_use(s, "kube.schema_end")?
+        },
+        std.meta.DefShape.Enum { linear: false, variants } => {
+            for v in variants {
+                if !v.fields.is_empty() { fail std.meta.Refused { field: v.name.clone(), reason: "`kube.Schema` only works for enums whose variants hold nothing" } }
+                let name = std.meta.attr_str(v.attrs, "rename", "")?
+                if name.is_empty() { name = v.name.clone() }
+                draft = std.meta.fn_call(mut b, value, [std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut b, name))])
+            }
+            std.meta.declared_use(s, "kube.schema_choice")?
+        },
+        _ => fail std.meta.Refused { field: "", reason: "`kube.Schema` works for structs and plain enums" },
+    }
+    let body = std.meta.fn_call(mut b, end, [std.meta.read_arg(draft)])
+    std.meta.emit_one(b, "schema", std.meta.OverflowMode.Default, body)
+}
+
+/// What a field's doc comment and attributes add to its type's schema.
+priv fn extras(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let out: Vec<str> = []
+    if !f.doc.is_empty() { out.push("\"description\":${std.json.encode(f.doc)}") }
+    if std.meta.has_attr(f.attrs, "min")? { out.push("\"minimum\":${std.meta.attr_int(f.attrs, "min", 0)?}") }
+    if std.meta.has_attr(f.attrs, "max")? { out.push("\"maximum\":${std.meta.attr_int(f.attrs, "max", 0)?}") }
+    let pattern = std.meta.attr_str(f.attrs, "pattern", "")?
+    if !pattern.is_empty() { out.push("\"pattern\":${std.json.encode(pattern)}") }
+    if std.meta.attr_bool(f.attrs, "immutable")? {
+        out.push("\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"${f.name} can't change\"}]")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+pub struct CrdOptions {
+    /// Shorter names for `kubectl`, such as `st` for `sites`.
+    pub short_names: Vec<str> = [],
+    /// What `kubectl get` shows besides the name and age: a title, the type (`string`, `integer`,
+    /// `boolean` or `date`) and where to find it, such as `.spec.host`.
+    pub columns: Vec<(str, str, str)> = [],
+}
+
+/// The CustomResourceDefinition for `K`, as JSON, which `kubectl apply -f` takes like YAML. A field
+/// called `status` gets a subresource of its own, as it should.
+pub fn crd<K: Resource + Schema>(options: CrdOptions) -> str {
+    let r: ResourceType = Resource.resource_type<K>()
+    let schema = Schema.schema<K>()
+    let parsed = std.json.decode<std.json.Value>(schema) ?? std.json.Value.Null
+    let has_status = at(parsed, "properties", "status").is_some()
+    let columns: Vec<str> = []
+    for c in options.columns { columns.push("{\"name\":${std.json.encode(c.0)},\"type\":${std.json.encode(c.1)},\"jsonPath\":${std.json.encode(c.2)}}") }
+    // Columns of our own replace the age that Kubernetes would add.
+    if !columns.is_empty() { columns.push("{\"name\":\"Age\",\"type\":\"date\",\"jsonPath\":\".metadata.creationTimestamp\"}") }
+    let short = if options.short_names.is_empty() { "" } else { ",\"shortNames\":${std.json.encode(options.short_names)}" }
+    let text = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":\"${r.plural}.${r.group}\"}"
+    text.push(",\"spec\":{\"group\":\"${r.group}\",\"scope\":\"${if r.scope == .Cluster { "Cluster" } else { "Namespaced" }}\"")
+    text.push(",\"names\":{\"kind\":\"${r.kind}\",\"plural\":\"${r.plural}\",\"singular\":\"${std.text.ascii_lower_str(r.kind)}\"$short}")
+    text.push(",\"versions\":[{\"name\":\"${r.version}\",\"served\":true,\"storage\":true")
+    if has_status { text.push(",\"subresources\":{\"status\":{}}") }
+    if !columns.is_empty() { text.push(",\"additionalPrinterColumns\":[${std.text.join(columns, ",")}]") }
+    text.push(",\"schema\":{\"openAPIV3Schema\":$schema}}]}}")
+    std.json.format_pretty(text) ?? text
+}
+
+/// Fails if an object has a field, by its name in JSON, that its schema doesn't. The server would
+/// quietly drop it. Call it in a test, with an example that has every field filled in.
+pub fn schema_fits<K: Schema + std.Json>(example: K) fails { Error } {
+    let schema = std.json.decode<std.json.Value>(Schema.schema<K>()) ?? std.json.Value.Null
+    fits(schema, std.json.decode<std.json.Value>(std.json.encode(example)) ?? std.json.Value.Null, "")?
+}
+
+priv fn fits(schema: std.json.Value, v: std.json.Value, path: str) fails { Error } {
+    if v is .List { items } {
+        let of = field_of(schema, "items") ?? std.json.Value.Null
+        for i in 0..items.len() { fits(of, items.get(i), path)? }
+        return
+    }
+    if !v.is_object() { return }
+    let props = field_of(schema, "properties")
+    let extra = field_of(schema, "additionalProperties")
+    // One that takes anything, or that the server knows itself.
+    if props.is_none() && extra.is_none() { return }
+    for key in keys_of(v) {
+        let known: Option<std.json.Value> = if props is .Some(p) { field_of(p, key) } else { extra.clone() }
+        let .Some(of) = known else { fail .Invalid { detail: "the schema has no $path.$key: does @kube.Schema(rename: ...) match the JSON name?" } }
+        fits(of, field_of(v, key) ?? .Null, "$path.$key")?
+    }
+}
