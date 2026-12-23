@@ -12,6 +12,7 @@ jobs:
           curl -fsSLo /tmp/install.sh https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh
           sh /tmp/install.sh --version 0.0.19
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood build demo_local.main -o ./demo-local-bin
