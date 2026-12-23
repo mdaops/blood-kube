@@ -51,7 +51,7 @@ pub struct Controller<K> {
 /// Calls `reconcile` for every `K` that exists, and again whenever it goes, or it or something
 /// linked to it changes. Runs until it's cancelled or can't go on.
 ///
-/// Write the callback as `{ ask, cache => try reconcile(ask, cache) }`: a failure is logged and
+/// Write the callback as `{ req, cache => try reconcile(req, cache) }`: a failure is logged and
 /// retried, waiting longer each time.
 ///
 /// `reconcile` gets the object as last seen, which can be a moment out of date, and runs for one
@@ -264,8 +264,8 @@ priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, mut ca
         let now = std.sys.Clock.now()
         if queue.take(now) is .Some(key) {
             let parts = key.split("/")
-            let ask: Request<K> = Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: store.lookup(key) }
-            settle(c, mut queue, key, reconcile(ask, cache))
+            let req: Request<K> = Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: store.lookup(key) }
+            settle(c, mut queue, key, reconcile(req, cache))
             continue
         }
         // Wake at least once a second to notice cancellation, which doesn't wake a channel.

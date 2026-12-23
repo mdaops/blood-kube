@@ -187,25 +187,25 @@ test "a copy that can't be updated is replaced, and one bad namespace doesn't ho
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
         for ns in ["home", "a", "b"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a, b", "1"))?
-        let ask: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
+        let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
         provide { ClosedNamespace("a") } {
-            let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)
+            let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)
             assert end is .Err { .. }
         }
         assert value("a", "cfg")? == "-" && value("b", "cfg")? == "1"
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)?
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
         // Nothing to do means no writes at all.
         let sent = writes()
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)?
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
         assert writes() == sent
         let first = maps("a").patch("cfg", .Merge("{\"immutable\":true}"))?
-        ask.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)?
+        req.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
         let second = maps("a").get("cfg")?
         assert second.data == one("2") && second.immutable.is_none() && second.metadata.uid != first.metadata.uid
         // What we last saw said it was gone, but the server says otherwise.
-        ask.object = .None
-        assert reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)? is .RequeueAfter { .. }
+        req.object = .None
+        assert reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)? is .RequeueAfter { .. }
         assert value("a", "cfg")? == "2"
     }
 }
@@ -332,27 +332,27 @@ test "a cache that's behind doesn't mistake our copies for someone else's" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
         for ns in ["home", "a"] { add_ns(ns)? }
         let _ = maps("home").create(map("cfg", "a", "1"))?
-        let ask: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
+        let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
         let behind = seen()?
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, behind)?
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)?
         assert value("a", "cfg")? == "1"
         // The same again, before the cache has heard of the copy.
-        assert reconcile<kube.core.v1.ConfigMap>(rules(), ask, behind)? is .Done
-        ask.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
-        let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), ask, behind)
+        assert reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)? is .Done
+        req.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
+        let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)
         assert end is .Err { .. }
         assert reasons()?.is_empty()
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)?
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
         assert value("a", "cfg")? == "2"
         // With nothing to do, it doesn't ask the server anything.
         let ready = seen()?
         let sent = kube.Server.MemoryControl.requests().len()
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, ready)?
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, ready)?
         assert kube.Server.MemoryControl.requests().len() == sent
         // The original has gone, and the cache has never heard of the copy: it goes all the same.
         maps("home").delete("cfg", std.Default.default())?
-        ask.object = .None
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, behind)?
+        req.object = .None
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, behind)?
         assert value("a", "cfg")? == "-"
     }
 }
@@ -365,8 +365,8 @@ test "an object whose two marks disagree isn't a copy" {
         m.labels.insert(COPY_OF.clone(), "wrong")
         m.annotations.insert(FROM.clone(), "home/cfg")
         let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: m, data: one("theirs") })?
-        let ask: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
-        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask, seen()?)?
+        let req: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), req, seen()?)?
         assert value("a", "cfg")? == "theirs" && reasons()? == ["NameTaken"]
     }
 }

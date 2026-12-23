@@ -182,8 +182,8 @@ test "nothing is called gone before the first list" {
         }
         let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, watches: [Watch { resource: secrets.resource.clone(), to: .Annotation("from") }] }
         race {
-            { provide { kube.Server.SlowMaps } { run(c) { ask, _ =>
-                let _ = asked.send((ask.name.clone(), ask.object.is_some()))
+            { provide { kube.Server.SlowMaps } { run(c) { req, _ =>
+                let _ = asked.send((req.name.clone(), req.object.is_some()))
                 let done: Result<Action, kube.Error> = .Ok(.Done)
                 done
             }? } },
@@ -268,13 +268,13 @@ test "reconcile waits for the cache, and finds each change in it" {
         let _ = secrets.create(secret("s", "d/x", "1"))?
         let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, watches: [Watch { resource: secret_type(), to: .Annotation("from"), keep: true }] }
         race {
-            { provide { kube.Server.SlowSecrets } { run(c) { ask, cache =>
+            { provide { kube.Server.SlowSecrets } { run(c) { req, cache =>
                 let seen: Result<Option<kube.core.v1.Secret>, kube.Error> = try cache.get<kube.core.v1.Secret>("d", "s")
                 let text = match seen {
                     .Ok(x) => if x is .Some(s) { s.type_.clone() ?? "" } else { "-" },
                     .Err(_) => "error",
                 }
-                let _ = found.send("${ask.name}=$text")
+                let _ = found.send("${req.name}=$text")
                 let done: Result<Action, kube.Error> = .Ok(.Done)
                 done
             }? } },

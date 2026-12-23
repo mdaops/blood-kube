@@ -65,7 +65,7 @@ pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
 }
 
 priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules) needs { Uses } fails { kube.Error } {
-    kube.runtime.run(controller<K>()) { ask, cache => try reconcile<K>(rules, ask, cache) }?
+    kube.runtime.run(controller<K>()) { req, cache => try reconcile<K>(rules, req, cache) }?
 }
 
 /// Keeps the copies and the namespaces in memory, so a look that finds nothing to do costs nothing.
@@ -76,15 +76,15 @@ priv fn controller<K: kube.Resource>() -> kube.runtime.Controller<K> {
     kube.runtime.Controller { api: all, selector: kube.runtime.Selector { labels: "$SHARE=true" }, watches: [copies, namespaces] }
 }
 
-pub fn reconcile<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>(rules: Rules, ask: kube.runtime.Request<K>, cache: kube.runtime.Cache) -> kube.runtime.Action
+pub fn reconcile<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>(rules: Rules, req: kube.runtime.Request<K>, cache: kube.runtime.Cache) -> kube.runtime.Action
     needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
     let all: kube.Api<K> = kube.Api.all()
-    let home = all.within(ask.ns)
-    let .Some(source) = ask.object else {
-        if !may_share(rules, ask.ns) { return .Done }
+    let home = all.within(req.ns)
+    let .Some(source) = req.object else {
+        if !may_share(rules, req.ns) { return .Done }
         // Copies are about to go, so ask the server: what we last saw could be out of date.
-        if home.get_opt(ask.name)? is .Some(x) { if is_shared(x.metadata()) { return .RequeueAfter(std.time.seconds(1)) } }
-        for old in copies_of<K>(ask.ns, ask.name)? { remove(all, old)? }
+        if home.get_opt(req.name)? is .Some(x) { if is_shared(x.metadata()) { return .RequeueAfter(std.time.seconds(1)) } }
+        for old in copies_of<K>(req.ns, req.name)? { remove(all, old)? }
         return .Done
     }
     let m = source.metadata()
