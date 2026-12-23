@@ -1,0 +1,184 @@
+/// The kubeconfig file. What we can't honour is refused, because ignoring a setting could mean
+/// connecting as someone else, or to the wrong place.
+namespace kubeconfig
+
+@derive(std.Json, std.Default)
+priv struct File {
+    @std.Json(omit_empty: true, rename: "current-context") current: str,
+    @std.Json(omit_empty: true) clusters: Vec<NamedCluster>,
+    @std.Json(omit_empty: true) users: Vec<NamedUser>,
+    @std.Json(omit_empty: true) contexts: Vec<NamedContext>,
+}
+
+@derive(std.Json)
+priv struct NamedCluster { name: str, cluster: Cluster }
+
+@derive(std.Json)
+priv struct NamedUser { name: str, user: User }
+
+@derive(std.Json)
+priv struct NamedContext { name: str, context: Context }
+
+@derive(std.Json)
+priv struct Context {
+    cluster: str,
+    @std.Json(omit_empty: true) user: str = "",
+    @std.Json(omit_empty: true, rename: "namespace") ns: str = "",
+}
+
+@derive(std.Json)
+priv struct Cluster {
+    server: str,
+    @std.Json(omit_empty: true, rename: "certificate-authority") ca_file: str = "",
+    @std.Json(omit_empty: true, rename: "certificate-authority-data") ca_data: str = "",
+    @std.Json(omit_empty: true, rename: "tls-server-name") server_name: str = "",
+    @std.Json(rename: "insecure-skip-tls-verify") insecure: bool = false,
+    @std.Json(omit_empty: true, rename: "proxy-url") proxy: str = "",
+}
+
+@derive(std.Json)
+priv struct User {
+    @std.Json(omit_empty: true) token: str = "",
+    @std.Json(omit_empty: true, rename: "tokenFile") token_file: str = "",
+    @std.Json(omit_empty: true, rename: "client-certificate") cert_file: str = "",
+    @std.Json(omit_empty: true, rename: "client-certificate-data") cert_data: str = "",
+    @std.Json(omit_empty: true, rename: "client-key") key_file: str = "",
+    @std.Json(omit_empty: true, rename: "client-key-data") key_data: str = "",
+    @std.Json(omit_empty: true) exec: Option<Exec> = .None,
+    @std.Json(omit_empty: true) username: str = "",
+    @std.Json(omit_empty: true, rename: "as") act_as: str = "",
+    @std.Json(omit_empty: true, rename: "auth-provider") provider: Option<kube.Json> = .None,
+}
+
+/// A command that prints credentials, as cloud providers use.
+@derive(std.Json)
+priv struct Exec {
+    @std.Json(rename: "apiVersion") api_version: str,
+    command: str,
+    @std.Json(omit_empty: true) args: Vec<str> = [],
+    @std.Json(omit_empty: true) env: Vec<EnvVar> = [],
+}
+
+@derive(std.Json)
+priv struct EnvVar { name: str, value: str }
+
+/// One context, ready to use.
+pub struct Connection {
+    pub base: str,
+    /// The context's namespace, or `default`.
+    pub ns: str,
+    priv tls: openssl.Options,
+    priv auth: kube.Auth,
+    priv login: Option<Login>,
+}
+
+/// An `exec` command, with its path worked out.
+priv struct Login { program: str, args: Vec<str>, env: Vec<str>, api_version: str }
+
+/// Reads the files `kubectl` would: those in `KUBECONFIG`, or `~/.kube/config`.
+///
+/// `context` picks one by name. `.None` uses the current one. If the context signs in with a
+/// command, connecting runs that command, so only load files you trust.
+pub fn load(context: Option<str>) -> Connection needs { std.sys.Env, std.sys.Fs } fails { kube.Error } {
+    let listed = std.sys.Env.var("KUBECONFIG") ?? ""
+    let paths = listed.split(":").filter { p => !p.is_empty() }
+    if paths.is_empty() { paths = ["${std.sys.Env.var("HOME") ?? ""}/.kube/config"] }
+    let all: File = std.Default.default()
+    let found = false
+    for path in paths {
+        // `kubectl` skips files in the list that don't exist.
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        found = true
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail kube.Error.Invalid { detail: "can't read $path" } }
+        merge(mut all, parse(text, path)?)
+    }
+    if !found { fail .Invalid { detail: "no kubeconfig at ${std.text.join(paths, " or ")}" } }
+    connect(all, context)?
+}
+
+/// Uses one file's text. Relative paths in it start from `dir`.
+pub fn from_text(text: str, dir: str, context: Option<str>) -> Connection needs { std.sys.Fs } fails { kube.Error } {
+    connect(parse(text, "$dir/config")?, context)?
+}
+
+priv fn parse(text: str, path: str) -> File fails { kube.Error } {
+    let docs = try { kube.yaml_documents(text)? } catch { _ => fail kube.Error.Decode { detail: "$path isn't valid YAML" } }
+    if docs.is_empty() { return std.Default.default() }
+    let f: File = try { std.json.decode<File>(docs[0].encode())? } catch { bad => fail kube.Error.Decode { detail: "$path: ${bad.format()}" } }
+    let dir = std.path.parent(path) ?? "."
+    // Paths are relative to the file they're in, so settle them before files are merged.
+    for c in mut f.clusters { c.cluster.ca_file = beside(dir, c.cluster.ca_file) }
+    for u in mut f.users {
+        u.user.token_file = beside(dir, u.user.token_file)
+        u.user.cert_file = beside(dir, u.user.cert_file)
+        u.user.key_file = beside(dir, u.user.key_file)
+        if u.user.exec is .Some(x) {
+            let e = x.clone()
+            // A bare name is looked up in `PATH`.
+            if e.command.contains("/") { e.command = beside(dir, e.command) }
+            u.user.exec = .Some(e)
+        }
+    }
+    f
+}
+
+priv fn beside(dir: str, path: str) -> str {
+    if path.is_empty() || path.starts_with("/") { path.clone() } else { std.path.join(dir, path) }
+}
+
+/// The first file to name something wins.
+priv fn merge(mut all: File, more: File) {
+    if all.current.is_empty() { all.current = more.current.clone() }
+    for c in more.clusters { if !all.clusters.any({ x => x.name == c.name }) { all.clusters.push(c.clone()) } }
+    for u in more.users { if !all.users.any({ x => x.name == u.name }) { all.users.push(u.clone()) } }
+    for c in more.contexts { if !all.contexts.any({ x => x.name == c.name }) { all.contexts.push(c.clone()) } }
+}
+
+priv fn connect(f: File, context: Option<str>) -> Connection needs { std.sys.Fs } fails { kube.Error } {
+    let want = context.clone() ?? f.current
+    if want.is_empty() { fail .Invalid { detail: "the kubeconfig has no current context" } }
+    let ctx = for c in f.contexts { if c.name == want { break c.context.clone() } } else { fail .Invalid { detail: "the kubeconfig has no context $want" } }
+    let cluster = for c in f.clusters { if c.name == ctx.cluster { break c.cluster.clone() } } else { fail .Invalid { detail: "the kubeconfig has no cluster ${ctx.cluster}" } }
+    let user = for u in f.users { if u.name == ctx.user { break u.user.clone() } } else {
+        if !ctx.user.is_empty() { fail .Invalid { detail: "the kubeconfig has no user ${ctx.user}" } }
+        User {}
+    }
+    if !cluster.proxy.is_empty() { fail .Invalid { detail: "proxy-url isn't supported" } }
+    if !user.act_as.is_empty() { fail .Invalid { detail: "impersonation (as) isn't supported" } }
+    if !user.username.is_empty() || user.provider.is_some() { fail .Invalid { detail: "Kubernetes dropped passwords and auth-provider: use a token, a certificate or exec" } }
+    if !cluster.server.starts_with("https://") && !cluster.server.starts_with("http://") { fail .Invalid { detail: "the cluster's server isn't a URL: ${cluster.server}" } }
+
+    let ca = pem(cluster.ca_data, cluster.ca_file, "certificate-authority")?
+    let cert = pem(user.cert_data, user.cert_file, "client-certificate")?
+    let key = pem(user.key_data, user.key_file, "client-key")?
+    if cert.is_empty() != key.is_empty() { fail .Invalid { detail: "a client certificate and its key must come together" } }
+    let tls = openssl.Options {
+        roots: if ca.is_empty() { .System } else { .Pem(ca) },
+        identity: if cert.is_empty() { .None } else { .Some(openssl.Identity { certificate: cert, key }) },
+        server_name: if cluster.server_name.is_empty() { .None } else { .Some(cluster.server_name.clone()) },
+        insecure_skip_verify: cluster.insecure,
+    }
+    // As in `kubectl`, a token file beats a token, and either beats a command.
+    let auth: kube.Auth = if !user.token_file.is_empty() { .TokenFile(user.token_file.clone()) } else if !user.token.is_empty() { .Token(user.token.clone()) } else { .None }
+    let login: Option<Login> = .None
+    if auth is .None && user.exec is .Some(e) {
+        if e.api_version != "client.authentication.k8s.io/v1" && e.api_version != "client.authentication.k8s.io/v1beta1" {
+            fail .Invalid { detail: "exec: ${e.api_version} isn't supported" }
+        }
+        login = .Some(Login { program: e.command.clone(), args: e.args.clone(), env: e.env.map({ v => "${v.name}=${v.value}" }), api_version: e.api_version.clone() })
+    }
+    // A slash at the end would double up with our paths.
+    let base = cluster.server.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    Connection { base, ns: if ctx.ns.is_empty() { "default" } else { ctx.ns.clone() }, tls, auth, login }
+}
+
+/// PEM text from the `-data` form, which is base64, or from a file. The first wins.
+priv fn pem(data: str, path: str, what: str) -> str needs { std.sys.Fs } fails { kube.Error } {
+    if !data.is_empty() {
+        let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { _ => fail kube.Error.Decode { detail: "$what-data isn't valid base64" } }
+        return try { std.text.from_utf8_slice(bytes)? } catch { _ => fail kube.Error.Decode { detail: "$what-data isn't PEM text" } }
+    }
+    if path.is_empty() { return "" }
+    try { std.sys.Fs.read_text(path)? } catch { _ => fail kube.Error.Invalid { detail: "can't read $what $path" } }
+}

@@ -1,0 +1,12 @@
+/// Reaches a cluster the way `kubectl` does: with your kubeconfig, over OpenSSL.
+Package {
+    name: "kubeconfig"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "kube", source: .Path { path: "../kube" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "openssl", source: .Path { path: "../openssl" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // No C of its own: this lets it provide `openssl.Tls`.
+    ffi: Ffi {}
+}

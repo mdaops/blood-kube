@@ -1,0 +1,38 @@
+/// Runs the demo against the cluster your kubeconfig points at. Use a test one: the scenario
+/// creates and deletes objects whose names start with `demo-`.
+///
+///     demo-local scenario [--context NAME] [--namespace NAME]
+///     demo-local operator [--context NAME] [--namespace NAME]
+namespace demo_local
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
+        let args = std.os.args()
+        let context = option(args, "--context")
+        try {
+            let c = kubeconfig.load(context)?
+            let ns = option(args, "--namespace") ?? c.ns
+            provide { kubeconfig.Server(c.clone()) } {
+                match args.get_cloned(0) ?? "" {
+                    "scenario" => {
+                        let text = std.text.join(demo.everything(ns)?, "\n")
+                        std.sys.Stdio.write_out("$text\n") ?? ()
+                    },
+                    "operator" => provide { demo.ToStderr, demo.operator.Dns.Pretend } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local")? },
+                    _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator [--context NAME] [--namespace NAME]" },
+                }
+            }
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("demo-local: ${e.describe()}")
+                1
+            },
+        }
+    }
+}
+
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name { return args.get_cloned(i + 1) } }
+    .None
+}

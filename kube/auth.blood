@@ -10,6 +10,7 @@ pub enum Auth {
     /// A file holding a bearer token. It's read for every request, because Kubernetes replaces a
     /// pod's token well before it expires.
     TokenFile { path: str },
+    Token { value: str },
 }
 
 /// How a pod reaches its own cluster's API server.
@@ -59,14 +60,11 @@ priv fn read_small(path: str) -> str needs { std.sys.Fs } fails { Error } {
 
 /// Adds the credentials, unless that would send them where anyone could read them.
 priv fn sign(config: Config, req: http.ClientRequest) -> http.ClientRequest needs { std.sys.Fs } fails { Error } {
-    match config.auth {
-        .None => req.clone(),
-        .TokenFile { path } => {
-            if !config.base.starts_with("https://") {
-                fail .Invalid { detail: "refusing to send a token to ${config.base} without TLS" }
-            }
-            let token = read_small(path)?
-            try { req.clone().with_bearer(token)? } catch { _ => fail Error.Invalid { detail: "$path doesn't hold a usable token" } }
-        },
+    if config.auth is .None { return req.clone() }
+    if !config.base.starts_with("https://") {
+        fail .Invalid { detail: "refusing to send a token to ${config.base} without TLS" }
     }
+    let token = match config.auth { .None => "", .TokenFile { path } => read_small(path)?, .Token { value } => value.clone() }
+    if token.is_empty() { fail .Invalid { detail: "the token is empty" } }
+    try { req.clone().with_bearer(token)? } catch { _ => fail Error.Invalid { detail: "the token has characters that can't go in a request" } }
 }

@@ -1,20 +1,19 @@
 #!/bin/sh
 # Runs the operator on this machine against whatever cluster `kubectl` points at, and checks that
-# it does its job. Use a test cluster, such as one from `kwokctl create cluster` or
+# it does its job. It connects with your kubeconfig, and needs OpenSSL 3's development files to
+# build (`libssl-dev` on Debian and Ubuntu). Use a test cluster, such as one from `kwokctl create cluster` or
 # `kind create cluster`. Everything happens in the namespace kube-demo-e2e, which it deletes.
 #
 #     sh demo/e2e.sh
 set -eu
 cd "$(dirname "$0")/.."
 ns=kube-demo-e2e
-port=${PORT:-18081}
 dir=$(mktemp -d)
 echo "Cluster: $(kubectl config current-context)"
 
 cleanup() {
     code=$?
     [ -z "${op:-}" ] || kill "$op" 2>/dev/null || :
-    [ -z "${proxy:-}" ] || kill "$proxy" 2>/dev/null || :
     [ "$code" = 0 ] || { echo "Operator log:"; tail -20 "$dir/operator.log" 2>/dev/null || :; }
     # The operator is gone, so let go of anything still waiting for it.
     for s in $(kubectl -n $ns get sites -o name 2>/dev/null); do
@@ -43,13 +42,11 @@ available() { k get deployment shop -o 'jsonpath={.status.availableReplicas}'; }
 hosts() { k get pods -l site=shop --field-selector=status.phase=Running -o 'jsonpath={range .items[*]}{.spec.containers[0].env[0].value}{"\n"}{end}' | sort -u; }
 left() { k get deployments,pods,configmaps -o name | grep -cE '/shop' || :; }
 
-blood build demo.main -o "$dir/demo" >/dev/null
+blood build demo_local.main -o "$dir/demo" >/dev/null
 kubectl apply -f demo/site-crd.yaml >/dev/null
 kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
 kubectl create namespace $ns >/dev/null
-kubectl proxy --port="$port" >/dev/null & proxy=$!
-sleep 1
-DEMO_OPERATOR=e2e "$dir/demo" "http://127.0.0.1:$port" $ns 2>"$dir/operator.log" & op=$!
+DEMO_OPERATOR=e2e "$dir/demo" operator --namespace $ns 2>"$dir/operator.log" & op=$!
 
 k apply -f - >/dev/null <<Y
 apiVersion: example.com/v1

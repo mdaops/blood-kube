@@ -1,0 +1,71 @@
+namespace kubeconfig
+
+priv const HEAD: str = "apiVersion: v1\nkind: Config\ncurrent-context: dev\n"
+
+priv fn config(cluster: str, user: str) -> str {
+    "${HEAD}clusters: [{name: c, cluster: {server: \"https://10.0.0.1:6443/\", $cluster}}]\nusers: [{name: u, user: {$user}}]\ncontexts: [{name: dev, context: {cluster: c, user: u, namespace: team}}, {name: other, context: {cluster: c}}]\n"
+}
+
+priv fn refusal(cluster: str, user: str) -> str needs { std.sys.Fs } {
+    try { let _ = from_text(config(cluster, user), "/k", .None)?; "" } catch { e => e.describe() }
+}
+
+test "a context gives its server, namespace and credentials" {
+    provide { std.sys.MemFs } {
+        let c = from_text(config("", "token: abc"), "/k", .None)?
+        assert c.base == "https://10.0.0.1:6443" && c.ns == "team" && c.login.is_none()
+        assert c.auth is .Token { value } && value == "abc"
+        assert !c.tls.insecure_skip_verify && c.tls.identity.is_none()
+        let other = from_text(config("", "token: abc"), "/k", .Some("other"))?
+        assert other.ns == "default" && other.auth is .None
+    }
+}
+
+test "inline data beats a file, and files are found beside the kubeconfig" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/k/pki")?
+        std.sys.write_text("/k/pki/a.crt", "CERT")?
+        std.sys.write_text("/k/pki/a.key", "KEY")?
+        let c = from_text(config("certificate-authority: /nope, certificate-authority-data: Q0E=", "client-certificate: pki/a.crt, client-key: ./pki/a.key"), "/k", .None)?
+        assert c.tls.roots is .Pem { text } && text == "CA"
+        let .Some(id) = c.tls.identity else { assert false; return }
+        assert id.certificate == "CERT" && id.key == "KEY"
+    }
+}
+
+test "what can't be honoured is refused, without repeating secrets" {
+    provide { std.sys.MemFs } {
+        for c in [
+            ("proxy-url: http://p", "token: secret", "proxy-url"), ("", "token: secret, as: admin", "impersonation"),
+            ("", "username: a, password: secret", "Kubernetes dropped"), ("", "auth-provider: {name: gcp}", "Kubernetes dropped"),
+            ("", "client-certificate-data: Q0E=", "must come together"), ("", "client-certificate-data: \"%%\", client-key-data: Q0E=", "isn't valid base64"),
+            ("certificate-authority: missing.crt", "token: secret", "can't read certificate-authority /k/missing.crt"),
+            ("", "exec: {apiVersion: client.authentication.k8s.io/v1alpha1, command: x}", "isn't supported"),
+        ] {
+            let said = refusal(c.0, c.1)
+            assert said.contains(c.2) && !said.contains("secret")
+        }
+    }
+}
+
+test "the first of several files wins, name by name" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.write_text("/a", "current-context: dev\nusers: [{name: u, user: {token: first}}]\n")?
+        std.sys.write_text("/b", config("", "token: second"))?
+        std.sys.Env.TestControl.set("KUBECONFIG", "/a:/missing:/b")
+        let c = load(.None)?
+        assert c.auth is .Token { value } && value == "first"
+        std.sys.Env.TestControl.set("KUBECONFIG", "/missing")
+        let none = try { let _ = load(.None)?; "" } catch { e => e.describe() }
+        assert none.contains("no kubeconfig at /missing")
+    }
+}
+
+test "a login command's credentials are checked, and renewed a minute early" {
+    let c = credentials(std.json.decode<ExecCredential>("{\"status\":{\"token\":\"t\",\"expirationTimestamp\":\"1970-01-01T00:10:00Z\"}}")?, "x")?
+    assert is_fresh(c, std.time.Timestamp { ns: 539_000_000_000 }) && !is_fresh(c, std.time.Timestamp { ns: 540_000_000_000 })
+    for bad in ["{}", "{\"status\":{}}", "{\"status\":{\"token\":\"t\",\"clientKeyData\":\"k\"}}", "{\"status\":{\"token\":\"t\",\"expirationTimestamp\":\"soon\"}}"] {
+        let refused = try { let _ = credentials(std.json.decode<ExecCredential>(bad)?, "x")?; false } catch { _ => true }
+        assert refused
+    }
+}

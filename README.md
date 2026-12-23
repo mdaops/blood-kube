@@ -85,6 +85,21 @@ provide { std.sys.Host, http.DnsLookup } {
 }
 ```
 
+From your own machine, with your kubeconfig:
+
+```rust
+provide { std.sys.Host, http.DnsLookup, openssl.Sys } {
+    let c = kubeconfig.load(.None)?
+    provide { kubeconfig.Server(c) } {
+        // use kube.Api here
+    }
+}
+```
+
+That handles client certificates, tokens, and the login commands EKS, GKE and AKS use. It refuses what it can't honour:
+proxies, impersonation and keys with a passphrase. It needs OpenSSL 3, so it lives in packages of its own, `openssl` and
+`kubeconfig`, and yours must say `allow_ffi: true` to use them.
+
 `demo/main.blood` also shows `kubectl proxy`, and HTTPS with your own CA and token files. The token is read again for
 every request, since Kubernetes replaces it. `deploy/` has a Dockerfile, a Job and a minimal Role:
 
@@ -124,8 +139,8 @@ sh demo/e2e.sh
 
 ## Limits
 
-- Blood's TLS is unaudited pre-alpha code, so use test clusters only. It speaks TLS 1.3 and nothing older.
-- No client certificates, so a kubeconfig that uses them (kind's, for example) still needs `kubectl proxy`.
+- In a pod, `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code that speaks TLS 1.3 and nothing older.
+  `openssl` is the well-tested choice, at the price of needing `libssl` in the image.
 - `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
 - Nothing writes a CRD from a Blood type yet, so `Site` is still described twice.
 - One connection per call, with no pooling, and no automatic retries.

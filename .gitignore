@@ -7,3 +7,4 @@
 *.o
 *.obj
 /kube-demo
+/demo-local-bin

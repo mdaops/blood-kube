@@ -1,0 +1,99 @@
+/// `kubeconfig.Server`: a `kube.Server` that connects as a kubeconfig says.
+namespace kubeconfig
+
+/// What a login command gave us.
+priv struct Credentials { token: str, identity: Option<openssl.Identity>, until: Option<std.time.Timestamp> }
+
+/// Provide `openssl.Sys` around it.
+pub layer Server(move connection: Connection): kube.Server needs { openssl.Sys, kube.Network, std.sys.Process } {
+    let known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>> = std.sync.Shared.new_mutex<Option<Credentials>>(.None)
+
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        let reply = call_once(connection, known, req)?
+        // The cluster may refuse a token early, so log in again and give it one more try.
+        if reply.code != 401 || connection.login.is_none() { return reply }
+        forget(known)
+        call_once(connection, known, req)?
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
+        let how = settings(connection, known)?
+        provide { openssl.Tls(how.1.clone()) } { kube.watch_with_tls(how.0, req, on_line)? }
+    }
+}
+
+priv fn call_once(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>, req: kube.Request) -> kube.Reply
+    needs { openssl.Sys, kube.Network, std.sys.Process } fails { kube.Error } {
+    let how = settings(c, known)?
+    provide { openssl.Tls(how.1.clone()) } { kube.call_with_tls(how.0, req)? }
+}
+
+priv fn forget(known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) {
+    std.sync.Shared.with_mutex(known) { mut k => k = .None }
+}
+
+/// How to connect right now, logging in first if we have to.
+priv fn settings(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) -> (kube.Config, openssl.Options)
+    needs { std.sys.Process, std.sys.Clock } fails { kube.Error } {
+    let config = kube.Config { base: c.base.clone(), auth: c.auth.clone() }
+    let .Some(login) = c.login else { return (config, c.tls.clone()) }
+    let have = std.sync.Shared.with_mutex<Option<Credentials>, Option<Credentials>>(known) { mut k => k.clone() }
+    let now = std.sys.Clock.wall()
+    let fresh: Credentials = match have {
+        .Some(x) if is_fresh(x, now) => x.clone(),
+        _ => {
+            // Two tasks can both get here. Logging in twice is harmless.
+            let made = log_in(login)?
+            std.sync.Shared.with_mutex(known) { mut k => k = .Some(made.clone()) }
+            made
+        },
+    }
+    if !fresh.token.is_empty() { config.auth = .Token(fresh.token.clone()) }
+    let tls = c.tls.clone()
+    if fresh.identity.is_some() { tls.identity = fresh.identity.clone() }
+    (config, tls)
+}
+
+/// Good for another minute at least. Credentials with no expiry last as long as the program.
+priv fn is_fresh(c: Credentials, now: std.time.Timestamp) -> bool {
+    match c.until { .Some(t) => t.ns - now.ns > 60_000_000_000, .None => true }
+}
+
+@derive(std.Json)
+priv struct ExecCredential { @std.Json(omit_empty: true) status: Option<ExecStatus> = .None }
+
+@derive(std.Json)
+priv struct ExecStatus {
+    @std.Json(omit_empty: true) token: str = "",
+    @std.Json(omit_empty: true, rename: "expirationTimestamp") until: str = "",
+    @std.Json(omit_empty: true, rename: "clientCertificateData") certificate: str = "",
+    @std.Json(omit_empty: true, rename: "clientKeyData") key: str = "",
+}
+
+priv fn log_in(login: Login) -> Credentials needs { std.sys.Process } fails { kube.Error } {
+    // `env` adds these to our own environment.
+    let cmd = std.sys.command("env")
+    for e in login.env { std.sys.arg(mut cmd, e) }
+    std.sys.arg(mut cmd, "KUBERNETES_EXEC_INFO={\"kind\":\"ExecCredential\",\"apiVersion\":\"${login.api_version}\",\"spec\":{\"interactive\":false}}")
+    std.sys.arg(mut cmd, login.program)
+    for a in login.args { std.sys.arg(mut cmd, a) }
+    // Its complaints are for the person watching.
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 60_000_000_000
+    let out = try { std.sys.Process.run(cmd)? } catch { _ => fail kube.Error.Invalid { detail: "the login command ${login.program} failed" } }
+    let text = std.text.from_utf8_slice(out.stdout) ?? ""
+    // Never put what it printed in an error: it could be a token.
+    let got: ExecCredential = try { std.json.decode<ExecCredential>(text)? } catch { _ => fail kube.Error.Decode { detail: "the login command ${login.program} didn't print an ExecCredential" } }
+    credentials(got, login.program)?
+}
+
+priv fn credentials(got: ExecCredential, program: str) -> Credentials fails { kube.Error } {
+    let .Some(s) = got.status else { fail .Invalid { detail: "the login command $program gave no credentials" } }
+    if s.certificate.is_empty() != s.key.is_empty() || (s.token.is_empty() && s.certificate.is_empty()) {
+        fail .Invalid { detail: "the login command $program gave no usable credentials" }
+    }
+    let until: Option<std.time.Timestamp> = if s.until.is_empty() { .None } else {
+        .Some(try { std.time.parse_rfc3339(s.until)? } catch { _ => fail kube.Error.Decode { detail: "the login command $program gave an expiry that isn't a time" } })
+    }
+    let identity: Option<openssl.Identity> = if s.certificate.is_empty() { .None } else { .Some(openssl.Identity { certificate: s.certificate.clone(), key: s.key.clone() }) }
+    Credentials { token: s.token.clone(), identity, until }
+}

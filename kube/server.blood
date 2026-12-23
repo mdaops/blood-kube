@@ -43,9 +43,10 @@ pub struct Config {
 /// What `kube.Server.Live` uses from the outside world.
 ///
 /// `std.sys.TlsRoots` says which certificate authorities to trust: see `kube.ClusterRoots`.
-pub bundle Wire = {
-    http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots,
-}
+pub bundle Wire = { Network, std.sys.Random, std.sys.TlsRoots }
+
+/// What it takes to reach a server whichever TLS is used.
+pub bundle Network = { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs }
 
 /// Every call has a connection, and so a TLS session, of its own. That is what lets tasks share
 /// this layer: `http.Tls` can't be shared, so none of them see it.
@@ -55,16 +56,24 @@ pub layer kube.Server.Live(move config: Config): kube.Server needs { Wire } {
 }
 
 priv fn call_live(config: Config, req: Request) -> Reply needs { Wire } fails { Error } {
-    let wire = sign(config, to_http(config, req)?)?
-    provide { http.tls.Live } {
-        try { exchange(config, wire)? } catch { e => fail Error.Transport { detail: e.describe() } }
-    }
+    provide { http.tls.Live } { call_with_tls(config, req)? }
 }
 
 priv fn watch_live(config: Config, req: Request, on_line: |str| -> bool) -> WatchEnd needs { Wire } fails { Error } {
+    provide { http.tls.Live } { watch_with_tls(config, req, on_line)? }
+}
+
+/// One request over whichever TLS is provided, for writing a `kube.Server` of your own.
+pub fn call_with_tls(config: Config, req: Request) -> Reply needs { http.Tls, Network } fails { Error } {
+    let wire = sign(config, to_http(config, req)?)?
+    try { exchange(config, wire)? } catch { e => fail Error.Transport { detail: e.describe() } }
+}
+
+/// One watch, likewise.
+pub fn watch_with_tls(config: Config, req: Request, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Network } fails { Error } {
     let wire = sign(config, to_http(config, req)?)?
     let timeout = http.ClientTimeout { total_ms: 0, idle_ms: config.watch_idle_ms, ..http.ClientTimeout.default() }
-    provide { http.tls.Live } { watch_lines(config, wire.with_timeout(timeout), on_line)? }
+    watch_lines(config, wire.with_timeout(timeout), on_line)?
 }
 
 /// API servers live on private addresses. Cleartext is only for a `http://` base, which `sign`
@@ -100,14 +109,16 @@ priv fn to_http(config: Config, req: Request) -> http.ClientRequest fails { Erro
     } catch { _ => fail Error.Invalid { detail: "bad header" } }
 }
 
-priv fn exchange(config: Config, req: http.ClientRequest) -> Reply needs { http.Tls, Wire } fails { http.ClientError } {
-    let s: http.HttpStream = http.HttpStream.open(req, stream_config(config))?
+priv fn exchange(config: Config, req: http.ClientRequest) -> Reply needs { http.Tls, Network } fails { http.ClientError } {
+    // Without this, Blood stops at 8 MB whatever the request says.
+    let capped = http.StreamConfig { max_body_bytes: .Some(config.max_reply_bytes), ..stream_config(config) }
+    let s: http.HttpStream = http.HttpStream.open(req, capped)?
     defer http.HttpStream.close(move s)
     let code = s.status().to_u64()
     Reply { code, body: s.read_all_text()? }
 }
 
-priv fn watch_lines(config: Config, req: http.ClientRequest, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Wire } fails { Error } {
+priv fn watch_lines(config: Config, req: http.ClientRequest, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Network } fails { Error } {
     let s: http.HttpStream = try { http.HttpStream.open(req, stream_config(config))? } catch {
         e => fail Error.Transport { detail: e.describe() },
     }

@@ -2,6 +2,5 @@
 Package {
     name: "kube-gen"
     entry: "kube_gen.main"
-    caps: [.Env, .Fs, .Process, .Stdio]
-    deps: [Dep { name: "yaml", source: .Blood }]
+    deps: [Dep { name: "kube", source: .Path { path: "../kube" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

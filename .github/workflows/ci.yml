@@ -6,10 +6,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood
+      - name: Install Blood and OpenSSL
         run: |
+          sudo apt-get update && sudo apt-get install -y libssl-dev
           curl -fsSLo /tmp/install.sh https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh
           sh /tmp/install.sh --version 0.0.19
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
       - run: blood test
+      - run: blood build demo_local.main -o ./demo-local-bin

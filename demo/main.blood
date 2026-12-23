@@ -60,7 +60,7 @@ priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { k
 
 /// Runs the operator until it fails or is told to stop. A pod's first process gets no default
 /// handling of `SIGTERM`, so without this Kubernetes would wait 30 seconds and then kill it.
-priv fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals } fails { kube.Error } {
+pub fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals } fails { kube.Error } {
     let signals = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
     let failed: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
     scope {

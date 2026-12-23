@@ -1,0 +1,46 @@
+/// The parts of OpenSSL 3 that `openssl.Tls` calls. Its pointers are plain numbers here, and 0 is
+/// null. Every call is private, so other packages can only go through the layer.
+namespace openssl
+
+/// Provide this with `openssl.Tls`. It's shareable because each connection has objects of its own.
+pub shareable extern service Sys {
+    priv fn method() -> u64 = "TLS_client_method";
+    priv fn ctx_new(method: u64) -> u64 = "SSL_CTX_new";
+    priv fn ctx_free(ctx: u64) = "SSL_CTX_free";
+    priv fn ctx_ctrl(ctx: u64, cmd: i32, larg: i64, parg: u64) -> i64 = "SSL_CTX_ctrl";
+    priv fn ctx_set_verify(ctx: u64, mode: i32, callback: u64) = "SSL_CTX_set_verify";
+    priv fn ctx_default_paths(ctx: u64) -> i32 = "SSL_CTX_set_default_verify_paths";
+    priv fn ctx_store(ctx: u64) -> u64 = "SSL_CTX_get_cert_store";
+    priv fn ctx_use_cert(ctx: u64, x509: u64) -> i32 = "SSL_CTX_use_certificate";
+    priv fn ctx_use_key(ctx: u64, key: u64) -> i32 = "SSL_CTX_use_PrivateKey";
+    priv fn ctx_check_key(ctx: u64) -> i32 = "SSL_CTX_check_private_key";
+    priv fn ssl_new(ctx: u64) -> u64 = "SSL_new";
+    priv fn ssl_free(ssl: u64) = "SSL_free";
+    priv fn ssl_ctrl(ssl: u64, cmd: i32, larg: i64, @ptr parg: [u8]) -> i64 = "SSL_ctrl";
+    priv fn ssl_set_bio(ssl: u64, rbio: u64, wbio: u64) = "SSL_set_bio";
+    priv fn ssl_set_host(ssl: u64, @ptr name: [u8]) -> i32 = "SSL_set1_host";
+    priv fn ssl_param(ssl: u64) -> u64 = "SSL_get0_param";
+    priv fn param_set_ip(param: u64, @ptr ip: [u8]) -> i32 = "X509_VERIFY_PARAM_set1_ip_asc";
+    priv fn ssl_set_alpn(ssl: u64, @ptr protos: [u8], len: u32) -> i32 = "SSL_set_alpn_protos";
+    priv fn ssl_connect(ssl: u64) -> i32 = "SSL_connect";
+    priv fn ssl_read(ssl: u64, mut out: [u8], @ptr mut got: [u64]) -> i32 = "SSL_read_ex";
+    priv fn ssl_write(ssl: u64, data: [u8], @ptr mut put: [u64]) -> i32 = "SSL_write_ex";
+    priv fn ssl_shutdown(ssl: u64) -> i32 = "SSL_shutdown";
+    priv fn ssl_error(ssl: u64, ret: i32) -> i32 = "SSL_get_error";
+    priv fn ssl_verify_result(ssl: u64) -> i64 = "SSL_get_verify_result";
+    priv fn store_add(store: u64, x509: u64) -> i32 = "X509_STORE_add_cert";
+    priv fn store_flags(store: u64, flags: u64) -> i32 = "X509_STORE_set_flags";
+    priv fn x509_free(x509: u64) = "X509_free";
+    priv fn key_free(key: u64) = "EVP_PKEY_free";
+    priv fn bio_new(kind: u64) -> u64 = "BIO_new";
+    priv fn bio_mem() -> u64 = "BIO_s_mem";
+    priv fn bio_from(@ptr data: [u8], len: i32) -> u64 = "BIO_new_mem_buf";
+    priv fn bio_read(bio: u64, mut out: [u8], @ptr mut got: [u64]) -> i32 = "BIO_read_ex";
+    priv fn bio_write(bio: u64, data: [u8], @ptr mut put: [u64]) -> i32 = "BIO_write_ex";
+    priv fn bio_free(bio: u64) -> i32 = "BIO_free";
+    priv fn pem_cert(bio: u64, into: u64, callback: u64, arg: u64) -> u64 = "PEM_read_bio_X509";
+    priv fn pem_key(bio: u64, into: u64, callback: u64, @ptr passphrase: [u8]) -> u64 = "PEM_read_bio_PrivateKey";
+    priv fn err_clear() = "ERR_clear_error";
+    priv fn err_get() -> u64 = "ERR_get_error";
+    priv fn err_text(code: u64, mut out: [u8]) = "ERR_error_string_n";
+}

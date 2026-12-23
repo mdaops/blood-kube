@@ -207,6 +207,28 @@ test "a watch refused with 410 is expired, and stopping early closes the connect
     }
 }
 
+test "a reply over 8 MB arrives whole, and the limit still holds" {
+    provide { Script.Memory } {
+        provide { ScriptNet, ScriptPoll, http.LiteralLookup, std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
+            let half = "0123456789abcdef"
+            while half.len() < 5_000_000 { half.push(half.clone()) }
+            let ok = "{\"metadata\":{\"name\":\"a\"},\"data\":{\"k\":\"$half\"}}"
+            assert ok.len() > 8_388_608
+            Script.add(reply("200 OK", ok))
+            Script.add(reply("200 OK", ok))
+            provide { kube.Server.Live(live()) } {
+                let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+                assert (api.get("a")?.data.lookup("k") ?? "").len() == half.len()
+            }
+            provide { kube.Server.Live(Config { base: "http://127.0.0.1:8001", max_reply_bytes: 1_000 }) } {
+                let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+                let refused = try { let _ = api.get("a")?; false } catch { _ => true }
+                assert refused
+            }
+        }
+    }
+}
+
 test "each write uses its own media type, and queries are escaped" {
     provide { Script.Memory } {
         provide { ScriptNet, ScriptPoll, http.LiteralLookup, std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {

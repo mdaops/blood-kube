@@ -3,11 +3,9 @@ namespace kube_gen
 
 /// The types of every served version of every CRD in `source`.
 pub fn from_crds(source: str) -> Vec<Def> fails { Problem } {
-    let doc = try { yaml.parse_all(source)? } catch { _ => fail Problem { detail: "not valid YAML" } }
+    let docs = try { kube.yaml_documents(source)? } catch { _ => fail Problem { detail: "not valid YAML" } }
     let out: Vec<Def> = []
-    for i in 0..doc.doc_count() {
-        let .Some(root) = doc.doc_root(i) else { continue }
-        let v = value_of(doc, root)
+    for v in docs {
         if text(v, "kind") != "CustomResourceDefinition" { continue }
         let spec = get(v, "spec") ?? .Null
         let names = get(spec, "names") ?? .Null
@@ -86,35 +84,4 @@ priv fn upper_first(s: str) -> str {
     let caps = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     let i = (c - 'a').to_u64()
     "${caps[i..i + 1]}${clean[1..clean.len()]}"
-}
-
-priv fn value_of(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
-    let at = doc.resolve(id) ?? id
-    match doc.kind(at) {
-        .Map => {
-            let names: buf<str> = std.buf.new()
-            let values: buf<std.json.Value> = std.buf.new()
-            let n = doc.pair_count(at)
-            let child = doc.first_child(at)
-            for _ in 0..n {
-                let .Some(k) = child else { break }
-                let .Some(v) = doc.next_child(at, k) else { break }
-                names.push(doc.as_str(k) ?? "")
-                values.push(value_of(doc, v))
-                child = doc.next_child(at, v)
-            }
-            .Object { keys: names, values }
-        },
-        .Seq => {
-            let items: buf<std.json.Value> = std.buf.new()
-            for i in 0..doc.child_count(at) { if doc.at(at, i) is .Some(x) { items.push(value_of(doc, x)) } }
-            .List(items)
-        },
-        _ => {
-            if doc.is_null(at) { return .Null }
-            if doc.as_bool(at) is .Some(b) { return .Bool(b) }
-            if doc.as_i64(at) is .Some(n) { return std.json.Value.from_i64(n) }
-            .Str(doc.as_str(at) ?? "")
-        },
-    }
 }
