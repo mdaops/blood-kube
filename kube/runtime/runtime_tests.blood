@@ -263,6 +263,10 @@ priv layer kube.Server.SlowSecrets: kube.Server needs { kube.Server, std.sys.Clo
     fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
 }
 
+priv fn watch_late(shared: SharedCache) needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    provide { kube.Server.SlowSecrets } { shared.watch()? }
+}
+
 test "reconcile waits for the cache, and finds each change in it" {
     let found: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move found)

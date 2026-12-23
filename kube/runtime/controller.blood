@@ -81,6 +81,10 @@ pub struct Workers<K> {
     cache: Cache,
     /// What the watchers have to say, in order.
     news: std.sync.Channel<News<K>>,
+    /// What the shared cache has to say, if there is one.
+    told: std.sync.Channel<Told>,
+    /// Which of the watches the shared cache takes care of, and where it keeps their objects.
+    slots: Vec<Option<u64>>,
     /// Holds one item when there's something for an idle worker to look at.
     bell: std.sync.Channel<bool>,
     /// Taking it out is the lock.
@@ -91,16 +95,34 @@ priv struct Desk<K> { store: Map<str, K>, queue: Queue, listed: bool }
 
 priv fn empty_desk<K>() -> Desk<K> { Desk { store: Map.new(), queue: Queue.new(), listed: false } }
 
-pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } {
-    let cache = new_cache(watches_of(c))?
+pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } { open_with(c, new_cache(watches_of(c))?, []) }
+
+/// The same, but reads what it can from `shared`. Whatever that doesn't keep it watches itself.
+pub fn Workers.open_sharing<K: std.Clone + std.Portable>(c: Controller<K>, shared: SharedCache) -> Workers<K> fails { kube.Error } {
+    let slots: Vec<Option<u64>> = []
+    for w in watches_of(c) {
+        slots.push(if w.keep { slot_for(shared, Keep { resource: w.resource.clone(), selector: w.selector.clone(), ns: reach(c.api, w) }) } else { .None })
+    }
+    let kinds = kinds_of(watches_of(c), slots)?
+    let all = open_with(c, Cache { kinds: move kinds, shared: .Some(share_hub(shared)) }, slots)
+    let wants: Vec<u64> = []
+    for s in slots { if s is .Some(at) { wants.push(at) } }
+    subscribe(shared, wants, all.told, all.bell)
+    all
+}
+
+priv fn open_with<K: std.Clone + std.Portable>(c: Controller<K>, move cache: Cache, slots: Vec<Option<u64>>) -> Workers<K> {
     let desk: std.sync.Channel<Desk<K>> = std.sync.Channel.new(1)
     let _ = desk.send(empty_desk())
-    Workers { c: c.clone(), cache: move cache, news: std.sync.Channel.unbounded(), bell: std.sync.Channel.new(1), desk: move desk }
+    Workers { c: c.clone(), cache: move cache, news: std.sync.Channel.unbounded(), told: std.sync.Channel.unbounded(), slots: slots.clone(), bell: std.sync.Channel.new(1), desk: move desk }
 }
 
 /// Once every worker has stopped.
 pub fn Workers.close<K: std.Portable>(move all: Workers<K>) {
-    let Workers { c: _, cache, news, bell, desk } = move all
+    let Workers { c: _, cache, news, told, slots: _, bell, desk } = move all
+    // The shared cache may outlive us, and mustn't go on filling these.
+    std.sync.Channel.close(told)
+    std.sync.Channel.release(move told)
     Cache.close(move cache)
     std.sync.Channel.release(move news)
     std.sync.Channel.release(move bell)
@@ -211,7 +233,9 @@ priv fn reach<K>(primary: kube.Api<K>, w: Watch) -> Option<str> {
 
 priv fn follow_owned<K: std.Portable>(all: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let watches = watches_of(all.c)
+    let every = watches_of(all.c)
+    let watches: Vec<Watch> = []
+    for i in 0..every.len() { if (all.slots.get_cloned(i) ?? .None).is_none() { watches.push(every[i].clone()) } }
     let n = watches.len()
     if n == 0 {
         // Nothing to watch, so just wait to be cancelled.
@@ -335,6 +359,14 @@ priv fn idle<K>(all: Workers<K>, until: u64) needs { std.tasks.Tasks, std.sys.Cl
     }
 }
 
+/// The watch whose objects are in this slot of the shared cache.
+priv fn watched_at<K>(all: Workers<K>, slot: u64) -> Vec<Watch> {
+    let watches = watches_of(all.c)
+    let out: Vec<Watch> = []
+    for i in 0..watches.len() { if all.slots.get_cloned(i) == .Some(.Some(slot)) { out.push(watches[i].clone()) } }
+    out
+}
+
 /// Takes in the news, then picks something to work on. If there's nothing, says when to look again.
 priv fn next_turn<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, who: str, now: u64) -> (Option<Request<K>>, u64) needs { Metrics } fails { kube.Error } {
     let desk: Desk<K> = all.desk.recv() ?? empty_desk()
@@ -345,6 +377,13 @@ priv fn next_turn<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, wh
         let heard: Result<(), kube.Error> = try hear(mut desk.store, all.cache, mut desk.queue, item, all.c.api.resource)
         if heard is .Err(e) { bad = .Some(e.clone()) }
         if item is .All { .. } { desk.listed = true }
+    }
+    while bad.is_none() {
+        let .Ok(t) = all.told.try_recv() else { break }
+        for w in watched_at(all, t.slot) {
+            for key in take_in(all.cache, w.resource, t.seen, all.c.api.resource) { desk.queue.add(key) }
+            if w.to is .Everyone { for key in desk.store.keys() { desk.queue.add(key) } }
+        }
     }
     let turn: (Option<Request<K>>, u64) = (.None, std.u64.MAX)
     // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that

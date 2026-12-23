@@ -9,6 +9,7 @@ pub enum Seen<K> {
     Gone { object: K },
 }
 
+@derive(Eq)
 pub struct Selector { pub labels: str = "", pub fields: str = "" }
 
 /// Reports every object of a type, and then every change, until the task is cancelled.
