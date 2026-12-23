@@ -23,7 +23,7 @@ pub fn run(ns: str) needs { Uses } fails { kube.Error } {
     let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let deployments: kube.ResourceType = kube.Resource.resource_type<kube.apps.v1.Deployment>()
     let c: kube.runtime.Controller<demo.Site> = kube.runtime.Controller { api: sites, owns: [maps, deployments] }
-    kube.runtime.run(c) { ask => try reconcile(ns, ask) }?
+    kube.runtime.run(c) { ask, _ => try reconcile(ns, ask) }?
 }
 
 pub fn reconcile(ns: str, ask: kube.runtime.Request<demo.Site>) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {

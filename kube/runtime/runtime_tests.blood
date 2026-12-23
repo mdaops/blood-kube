@@ -131,13 +131,15 @@ priv fn config(name: str) -> kube.core.v1.ConfigMap { kube.core.v1.ConfigMap { m
 test "a new list brings back what has gone since the last" {
     let store: Map<str, kube.core.v1.ConfigMap> = Map.new()
     let q = Queue.new()
+    let none = new_cache([])?
+    let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let all: Map<str, kube.core.v1.ConfigMap> = Map.new()
     all.insert("d/a", config("a"))
     all.insert("d/b", config("b"))
-    hear(mut store, mut q, .All { objects: all.clone() })?
+    hear(mut store, mut none, mut q, .All { objects: all.clone() }, maps)?
     assert q.take(0).is_some() && q.take(0).is_some() && q.is_empty()
     let _ = all.remove("d/a")
-    hear(mut store, mut q, .All { objects: all })?
+    hear(mut store, mut none, mut q, .All { objects: all }, maps)?
     assert q.take(0) == .Some("d/a") && q.take(0) == .Some("d/b") && q.is_empty() && store.len() == 1
 }
 
@@ -180,7 +182,7 @@ test "nothing is called gone before the first list" {
         }
         let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, watches: [Watch { resource: secrets.resource.clone(), to: .Annotation("from") }] }
         race {
-            { provide { kube.Server.SlowMaps } { run(c) { ask =>
+            { provide { kube.Server.SlowMaps } { run(c) { ask, _ =>
                 let _ = asked.send((ask.name.clone(), ask.object.is_some()))
                 let done: Result<Action, kube.Error> = .Ok(.Done)
                 done
@@ -191,4 +193,101 @@ test "nothing is called gone before the first list" {
     let all: Vec<(str, bool)> = []
     while asked.try_recv() is .Ok(x) { all.push(x.clone()) }
     assert all.contains(("here", true)) && all.contains(("gone", false)) && !all.contains(("here", false))
+}
+
+priv fn secret(name: str, from: str, value: str) -> kube.core.v1.Secret {
+    let m = kube.ObjectMeta.named(name)
+    m.ns = "d"
+    m.annotations.insert("from", from.clone())
+    kube.core.v1.Secret { metadata: m, type_: .Some(value.clone()) }
+}
+
+priv fn raw(s: kube.core.v1.Secret) -> kube.Dynamic { kube.Dynamic { json: std.json.encode(s) } }
+
+priv fn secret_type() -> kube.ResourceType { kube.Resource.resource_type<kube.core.v1.Secret>() }
+
+priv fn names(all: Vec<kube.core.v1.Secret>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in all { out.push(s.metadata.name.clone()) }
+    out.sort()
+    out
+}
+
+test "the cache follows links as objects come, change hands and go" {
+    let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
+    let cache = new_cache([Watch { resource: secret_type(), to: .Annotation("from"), keep: true }])?
+    assert !is_loaded(cache)
+    let first: Seen<kube.Dynamic> = .Listed([raw(secret("a", "d/x", "1")), raw(secret("b", "d/x", "1")), raw(secret("c", "", "1"))])
+    let _ = take_in(mut cache, secret_type(), first, maps)
+    assert is_loaded(cache)
+    assert names(cache.list<kube.core.v1.Secret>()?) == ["a", "b", "c"]
+    assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["a", "b"]
+    // One changes hands, which matters to both.
+    let touched = take_in(mut cache, secret_type(), .Changed(raw(secret("a", "d/y", "2"))), maps)
+    assert touched.contains("d/x") && touched.contains("d/y")
+    assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["b"] && names(cache.linked<kube.core.v1.Secret>("d", "y")?) == ["a"]
+    let .Some(a) = cache.get<kube.core.v1.Secret>("d", "a")? else { assert false; return }
+    assert a.type_ == .Some("2")
+    // One goes.
+    assert take_in(mut cache, secret_type(), .Gone(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
+    assert cache.get<kube.core.v1.Secret>("d", "b")?.is_none() && cache.linked<kube.core.v1.Secret>("d", "x")?.is_empty()
+    // A new list drops whatever isn't in it.
+    let _ = take_in(mut cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    // The same list again changes nothing.
+    let _ = take_in(mut cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    assert names(cache.list<kube.core.v1.Secret>()?) == ["c"]
+    assert cache.linked<kube.core.v1.Secret>("d", "y")?.is_empty() && names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["c"]
+}
+
+test "reading what isn't kept is an error, and so is keeping a type twice" {
+    let w = Watch { resource: secret_type(), to: .Everyone }
+    let cache = new_cache([w.clone()])?
+    let read: Result<Vec<kube.core.v1.Secret>, kube.Error> = try cache.list<kube.core.v1.Secret>()
+    assert read is .Err { .. }
+    w.keep = true
+    let twice: Result<Cache, kube.Error> = try new_cache([w.clone(), w.clone()])
+    assert twice is .Err { .. }
+}
+
+/// Can't list Secrets for the first five seconds.
+priv layer kube.Server.SlowSecrets: kube.Server needs { kube.Server, std.sys.Clock } {
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        if req.path.ends_with("/secrets") && std.sys.Clock.now() < 5_000_000_000 { fail .Transport { detail: "not yet" } }
+        kube.Server.call(req)?
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
+}
+
+test "reconcile waits for the cache, and finds each change in it" {
+    let found: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move found)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
+        let _ = maps.create(config("x"))?
+        let _ = secrets.create(secret("s", "d/x", "1"))?
+        let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, watches: [Watch { resource: secret_type(), to: .Annotation("from"), keep: true }] }
+        race {
+            { provide { kube.Server.SlowSecrets } { run(c) { ask, cache =>
+                let seen: Result<Option<kube.core.v1.Secret>, kube.Error> = try cache.get<kube.core.v1.Secret>("d", "s")
+                let text = match seen {
+                    .Ok(x) => if x is .Some(s) { s.type_.clone() ?? "" } else { "-" },
+                    .Err(_) => "error",
+                }
+                let _ = found.send("${ask.name}=$text")
+                let done: Result<Action, kube.Error> = .Ok(.Done)
+                done
+            }? } },
+            {
+                std.tasks.sleep(std.time.seconds(30)) ?? ()
+                let _ = secrets.patch("s", .Merge("{\"type\":\"2\"}"))?
+                std.tasks.sleep(std.time.seconds(5)) ?? ()
+                secrets.delete("s", std.Default.default())?
+                std.tasks.sleep(std.time.seconds(5)) ?? ()
+            },
+        }
+    }
+    let all: Vec<str> = []
+    while found.try_recv() is .Ok(x) { if all.is_empty() || all[all.len() - 1] != x { all.push(x.clone()) } }
+    assert all == ["x=1", "x=2", "x=-"]
 }

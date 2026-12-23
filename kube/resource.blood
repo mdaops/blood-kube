@@ -52,6 +52,9 @@ pub fn Dynamic.value(d: Dynamic) -> std.json.Value fails { Error } {
     decode<std.json.Value>(d.json)?
 }
 
+/// The object as a type you name.
+pub fn Dynamic.read<T: std.Json>(d: Dynamic) -> T fails { Error } { decode<T>(d.json)? }
+
 /// Kubernetes sometimes sends `null` for an empty list or map, and Go reads the two alike. Blood
 /// doesn't, so text that fails to decode gets a second try without its nulls.
 priv fn decode<T: std.Json>(text: str) -> T fails { Error } {

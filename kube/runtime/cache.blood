@@ -1,0 +1,140 @@
+/// The objects a controller's watches keep, so `reconcile` can read them without asking the server.
+///
+/// What it says can be a moment out of date, and doesn't yet include what `reconcile` itself just
+/// wrote. Ask the server before doing anything that can't be undone.
+namespace kube.runtime
+
+pub struct Cache { priv kinds: Vec<Kept> }
+
+/// Everything one watch keeps.
+priv struct Kept {
+    watch: Watch,
+    /// Whether the first list has arrived.
+    listed: bool,
+    objects: Map<str, kube.Dynamic>,
+    /// Which `K` each object leads to, by the object's key.
+    links: Map<str, str>,
+    /// The same the other way round.
+    linked: Map<str, Vec<str>>,
+}
+
+priv fn new_cache(watches: Vec<Watch>) -> Cache fails { kube.Error } {
+    let kinds: Vec<Kept> = []
+    for w in watches {
+        if !w.keep { continue }
+        for k in kinds {
+            // With two, a read couldn't tell which selector it was about.
+            if k.watch.resource == w.resource { fail .Invalid { detail: "two watches keep ${w.resource.plural}, and only one can" } }
+        }
+        kinds.push(Kept { watch: w.clone(), listed: false, objects: Map.new(), links: Map.new(), linked: Map.new() })
+    }
+    Cache { kinds }
+}
+
+/// What the watches of `c` would keep, read from the server once. For calling a `reconcile` on its
+/// own in a test: `run` fills its own.
+pub fn Cache.load<K>(c: Controller<K>) -> Cache needs { kube.Server } fails { kube.Error } {
+    let watches = watches_of(c)
+    let cache = new_cache(watches)?
+    for w in watches {
+        if !w.keep { continue }
+        let list = kube.Api.dynamic(w.resource, reach(c.api, w)).list_all(kube.ListOptions {
+            label_selector: w.selector.labels.clone(), field_selector: w.selector.fields.clone(), ..std.Default.default()
+        })?
+        let _ = take_in(mut cache, w.resource, .Listed(list.items.clone()), c.api.resource)
+    }
+    cache
+}
+
+/// One object, or `.None` if there's none that matches the watch's selector. `ns` is empty for a
+/// cluster-scoped type.
+pub fn Cache.get<T: kube.Resource + std.Json>(cache: Cache, ns: str, name: str) -> Option<T> fails { kube.Error } {
+    let i = cache.index_of(kube.Resource.resource_type<T>())?
+    let .Some(x) = cache.kinds[i].objects.lookup(key_of(ns, name)) else { return .None }
+    .Some(x.read<T>()?)
+}
+
+/// Every object that matches the watch's selector.
+pub fn Cache.list<T: kube.Resource + std.Json>(cache: Cache) -> Vec<T> fails { kube.Error } {
+    let i = cache.index_of(kube.Resource.resource_type<T>())?
+    let out: Vec<T> = []
+    for key in cache.kinds[i].objects.keys() {
+        if cache.kinds[i].objects.lookup(key) is .Some(x) { out.push(x.read<T>()?) }
+    }
+    out
+}
+
+/// The objects whose `Link` leads to the `K` with this namespace and name.
+pub fn Cache.linked<T: kube.Resource + std.Json>(cache: Cache, ns: str, name: str) -> Vec<T> fails { kube.Error } {
+    let i = cache.index_of(kube.Resource.resource_type<T>())?
+    let out: Vec<T> = []
+    for key in cache.kinds[i].linked.lookup(key_of(ns, name)) ?? [] {
+        if cache.kinds[i].objects.lookup(key) is .Some(x) { out.push(x.read<T>()?) }
+    }
+    out
+}
+
+/// An empty answer for a type nobody keeps would look like "there are none", so it's an error.
+priv fn Cache.index_of(cache: Cache, resource: kube.ResourceType) -> u64 fails { kube.Error } {
+    for i in 0..cache.kinds.len() { if cache.kinds[i].watch.resource == resource { return i } }
+    fail .Invalid { detail: "the cache doesn't hold ${resource.plural}: add a watch for them with `keep: true`" }
+}
+
+/// Whether every type has been listed. Until then, "not in the cache" could mean "not seen yet".
+priv fn is_loaded(cache: Cache) -> bool {
+    for k in cache.kinds { if !k.listed { return false } }
+    true
+}
+
+/// Takes in a change, and returns every `K` that it concerns.
+priv fn take_in(mut cache: Cache, resource: kube.ResourceType, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+    for i in 0..cache.kinds.len() {
+        if cache.kinds[i].watch.resource == resource { return cache.kinds[i].take_in(seen, kind) }
+    }
+    []
+}
+
+priv fn Kept.take_in(mut k: Kept, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+    match seen {
+        .Listed { objects } => {
+            k.objects = Map.new()
+            for x in objects { k.objects.insert(name_of(x.metadata()), x.clone()) }
+            k.listed = true
+            let touched = relink(mut k.links, seen, k.watch.to, kind)
+            k.linked = Map.new()
+            for child in k.links.keys() { if k.links.lookup(child) is .Some(to) { k.link(child, to) } }
+            touched
+        },
+        .Changed { object } => {
+            let child = name_of(object.metadata())
+            k.objects.insert(child.clone(), object.clone())
+            k.move_link(child, seen, kind)
+        },
+        .Gone { object } => {
+            let child = name_of(object.metadata())
+            let _ = k.objects.remove(child)
+            k.move_link(child, seen, kind)
+        },
+    }
+}
+
+/// Updates the links of the one object that `seen` is about.
+priv fn Kept.move_link(mut k: Kept, child: str, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+    let old = k.links.lookup(child)
+    let touched = relink(mut k.links, seen, k.watch.to, kind)
+    let now = k.links.lookup(child)
+    if old != now {
+        if old is .Some(from) {
+            let rest = (k.linked.lookup(from) ?? []).filter { x => x != child }
+            if rest.is_empty() { let _ = k.linked.remove(from) } else { k.linked.insert(from.clone(), rest) }
+        }
+        if now is .Some(to) { k.link(child, to) }
+    }
+    touched
+}
+
+priv fn Kept.link(mut k: Kept, child: str, to: str) {
+    let all = k.linked.lookup(to) ?? []
+    all.push(child.clone())
+    k.linked.insert(to.clone(), all)
+}
