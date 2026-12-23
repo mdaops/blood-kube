@@ -4,7 +4,7 @@ Controllers for writing operators: the part Go's `controller-runtime` plays, or 
 
 ```rust
 let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { ask, cache => try reconcile(ask, cache) }?
+kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 ```
 
 | Go | Here | File |

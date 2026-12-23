@@ -23,12 +23,12 @@ pub fn run(ns: str) needs { Uses } fails { kube.Error } {
     let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let deployments: kube.ResourceType = kube.Resource.resource_type<kube.apps.v1.Deployment>()
     let c: kube.runtime.Controller<demo.Site> = kube.runtime.Controller { api: sites, owns: [maps, deployments] }
-    kube.runtime.run(c) { ask, _ => try reconcile(ns, ask) }?
+    kube.runtime.run(c) { req, _ => try reconcile(ns, req) }?
 }
 
-pub fn reconcile(ns: str, ask: kube.runtime.Request<demo.Site>) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {
+pub fn reconcile(ns: str, req: kube.runtime.Request<demo.Site>) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {
     // The finalizer means we've cleaned up before a site can go.
-    let .Some(site) = ask.object else { return .Done }
+    let .Some(site) = req.object else { return .Done }
     let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
     kube.runtime.finalized(sites, site, FINALIZER, { s => try build(ns, s) }, { s => try Dns.remove(s.spec.host) })?
 }

@@ -52,7 +52,7 @@ Your own types work too: derive `std.Json` and add two short `impl`s. For types 
 
 ```rust
 let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { ask, cache => try reconcile(ask, cache) }?
+kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 ```
 
 See [`kube/runtime/`](kube/runtime/).
