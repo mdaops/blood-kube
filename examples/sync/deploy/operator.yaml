@@ -1,0 +1,72 @@
+# The operator, in a namespace of its own, and what it may do.
+#
+# Kubernetes can't limit access by label, so to share Secrets it has to be able to read and write
+# every Secret in the cluster. Guard its namespace as you would the cluster's admin account.
+apiVersion: v1
+kind: Namespace
+metadata: {name: sync-operator}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: sync-operator, namespace: sync-operator}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: sync-operator}
+rules:
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [get, list, watch, create, update, delete]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list, watch]
+  # Notes on the originals, shown by `kubectl describe`.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: sync-operator}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: sync-operator}
+subjects: [{kind: ServiceAccount, name: sync-operator, namespace: sync-operator}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: sync-operator, namespace: sync-operator}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: sync-operator, namespace: sync-operator}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sync-operator}
+subjects: [{kind: ServiceAccount, name: sync-operator, namespace: sync-operator}]
+---
+# Two copies, of which one works at a time.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sync-operator, namespace: sync-operator}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: sync-operator}}
+  template:
+    metadata: {labels: {app: sync-operator}}
+    spec:
+      serviceAccountName: sync-operator
+      containers:
+        - name: operator
+          image: sync-operator
+          imagePullPolicy: IfNotPresent
+          # The namespaces that may share things. Keep this list short.
+          args: [--sources, platform]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

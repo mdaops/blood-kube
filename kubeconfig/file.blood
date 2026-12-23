@@ -96,6 +96,17 @@ pub fn load(context: Option<str>) -> Connection needs { std.sys.Env, std.sys.Fs 
     connect(all, context)?
 }
 
+/// A pod's own cluster when this is running in one and `KUBECONFIG` isn't set, or else `load`.
+pub fn find(context: Option<str>) -> Connection needs { std.sys.Env, std.sys.Fs } fails { kube.Error } {
+    let in_pod = !(std.sys.Env.var("KUBERNETES_SERVICE_HOST") ?? "").is_empty() && (std.sys.Env.var("KUBECONFIG") ?? "").is_empty()
+    if !in_pod || context.is_some() { return load(context)? }
+    let config = kube.Config.in_cluster()?
+    let ca = try { std.sys.Fs.read_text("${kube.SERVICE_ACCOUNT_DIR}/ca.crt")? } catch { _ => fail kube.Error.Invalid { detail: "can't read the cluster's certificate authority" } }
+    // An empty one would mean trusting everybody the system does.
+    if !ca.contains("BEGIN CERTIFICATE") { fail .Invalid { detail: "the cluster's certificate authority file has no certificate" } }
+    Connection { base: config.base.clone(), ns: kube.pod_namespace()?, tls: openssl.Options { roots: .Pem(ca) }, auth: config.auth.clone(), login: .None }
+}
+
 /// Uses one file's text. Relative paths in it start from `dir`.
 pub fn from_text(text: str, dir: str, context: Option<str>) -> Connection needs { std.sys.Fs } fails { kube.Error } {
     connect(parse(text, "$dir/config")?, context)?

@@ -45,6 +45,8 @@ pub struct DeleteOptions {
     pub propagation: Option<Propagation>,
     /// Delete only if it is still this very object, not a new one with the same name.
     pub uid: Option<str>,
+    /// Delete only if it hasn't changed since this version.
+    pub resource_version: Option<str>,
 }
 
 pub enum Patch {
@@ -72,6 +74,12 @@ pub fn Api.all<K: Resource>() -> Api<K> {
 
 pub fn Api.namespaced<K: Resource>(ns: str) -> Api<K> {
     let api: Api<K> = Api { resource: Resource.resource_type<K>(), ns: .Some(ns.clone()) }
+    api
+}
+
+/// The same type in one namespace.
+pub fn Api.within<K>(a: Api<K>, ns: str) -> Api<K> {
+    let api: Api<K> = Api { resource: a.resource.clone(), ns: .Some(ns.clone()) }
     api
 }
 
@@ -156,7 +164,12 @@ pub fn Api.delete<K>(a: Api<K>, name: str, options: DeleteOptions) needs { kube.
     if options.propagation is .Some(p) {
         w.field_str("propagationPolicy", match p { .Background => "Background", .Foreground => "Foreground", .Orphan => "Orphan" })
     }
-    if options.uid is .Some(uid) { w.field_object("preconditions") { mut o => o.field_str("uid", uid) } }
+    if options.uid.is_some() || options.resource_version.is_some() {
+        w.field_object("preconditions") { mut o =>
+            if options.uid is .Some(uid) { o.field_str("uid", uid) }
+            if options.resource_version is .Some(v) { o.field_str("resourceVersion", v) }
+        }
+    }
     w.end_object()
     let _ = send(Request { verb: .Delete, path: a.path_of(name)?, body: std.json.Writer.finish(move w) })?
 }

@@ -18,7 +18,7 @@ pub fn main() -> u8 {
                         let text = std.text.join(demo.everything(ns)?, "\n")
                         std.sys.Stdio.write_out("$text\n") ?? ()
                     },
-                    "operator" => provide { demo.ToStderr, demo.operator.Dns.Pretend } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local")? },
+                    "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local")? },
                     _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator [--context NAME] [--namespace NAME]" },
                 }
             }

@@ -298,6 +298,8 @@ priv fn Store.remove(mut s: Store, t: Target, req: Request) -> Reply {
     let options = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null
     let uid = text_at(options, "preconditions", "uid")
     if !uid.is_empty() && uid != text_at(old, "metadata", "uid") { return status(409, "Conflict", "the UID is different") }
+    let version = text_at(options, "preconditions", "resourceVersion")
+    if !version.is_empty() && version != text_at(old, "metadata", "resourceVersion") { return status(409, "Conflict", "it has changed") }
     if has_finalizers(old) {
         if !text_at(old, "metadata", "deletionTimestamp").is_empty() { return Reply { code: 200, body: old.encode() } }
         return Reply { code: 200, body: s.commit(t, old, .Some(old.clone()), true).encode() }
@@ -318,7 +320,9 @@ priv fn Store.forget(mut s: Store, t: Target, old: std.json.Value) {
 /// Stores `next` with the metadata only the server may set. A write that changes nothing gets no
 /// new version and no event, so a controller that repeats itself settles.
 priv fn Store.commit(mut s: Store, t: Target, next: std.json.Value, old: Option<std.json.Value>, deleting: bool) -> std.json.Value {
-    let v = next.clone()
+    // The URL says where it is, whatever the body leaves out.
+    let v = with_meta(next, "name", .Str(t.name.clone()))
+    if !t.ns.is_empty() { v = with_meta(v, "namespace", .Str(t.ns.clone())) }
     if old is .Some(o) {
         for field in ["uid", "creationTimestamp", "deletionTimestamp", "generation", "resourceVersion"] {
             v = match at(o, "metadata", field) { .Some(x) => with_meta(v, field, x), .None => without_meta(v, field) }
@@ -343,8 +347,6 @@ priv fn Store.commit(mut s: Store, t: Target, next: std.json.Value, old: Option<
         }
     } else {
         s.uids += 1
-        v = with_meta(v, "name", .Str(t.name.clone()))
-        if !t.ns.is_empty() { v = with_meta(v, "namespace", .Str(t.ns.clone())) }
         v = with_meta(v, "uid", .Str("uid-${s.uids}"))
         v = with_meta(v, "creationTimestamp", .Str("2026-01-01T00:00:00Z"))
         if field_of(v, "spec").is_some() { v = with_meta(v, "generation", std.json.Value.from_u64(1)) }

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["kube", "kube-gen", "openssl", "kubeconfig", "demo", "demo-local"]
+    members: ["kube", "kube-gen", "openssl", "kubeconfig", "examples/*"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

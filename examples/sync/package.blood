@@ -1,0 +1,13 @@
+/// Keeps copies of Secrets and ConfigMaps in other namespaces.
+Package {
+    name: "sync-operator"
+    entry: "sync_operator.main"
+    deps: [
+        Dep { name: "kube", source: .Path { path: "../../kube" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "kubeconfig", source: .Path { path: "../../kubeconfig" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "openssl", source: .Path { path: "../../openssl" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // No C of its own: this lets it provide `openssl.Sys`.
+    ffi: Ffi {}
+}

@@ -1,0 +1,326 @@
+/// The operator on the in-memory server and a simulated clock.
+namespace sync_operator
+
+priv fn maps(ns: str) -> kube.Api<kube.core.v1.ConfigMap> { kube.Api.namespaced(ns) }
+
+priv fn secrets(ns: str) -> kube.Api<kube.core.v1.Secret> { kube.Api.namespaced(ns) }
+
+priv fn namespaces() -> kube.Api<kube.core.v1.Namespace> { kube.Api.all() }
+
+priv fn rules() -> Rules { Rules { sources: ["home"] } }
+
+priv fn add_ns(name: str) needs { kube.Server } fails { kube.Error } {
+    let _ = namespaces().create(kube.core.v1.Namespace { metadata: kube.ObjectMeta.named(name) })?
+}
+
+priv fn shared(name: str, to: str) -> kube.ObjectMeta {
+    let m = kube.ObjectMeta.named(name)
+    m.labels.insert(SHARE.clone(), "true")
+    m.annotations.insert(TO.clone(), to.clone())
+    m
+}
+
+priv fn one(value: str) -> Map<str, str> {
+    let data: Map<str, str> = Map.new()
+    data.insert("k", value.clone())
+    data
+}
+
+priv fn map(name: str, to: str, value: str) -> kube.core.v1.ConfigMap {
+    kube.core.v1.ConfigMap { metadata: shared(name, to), data: one(value) }
+}
+
+/// What `k` is there, or `-` if there's no such object.
+priv fn value(ns: str, name: str) -> str needs { kube.Server } fails { kube.Error } {
+    let .Some(x) = maps(ns).get_opt(name)? else { return "-" }
+    x.data.lookup("k") ?? ""
+}
+
+priv fn reasons() -> Vec<str> needs { kube.Server } fails { kube.Error } {
+    let api: kube.Api<kube.core.v1.Event> = kube.Api.namespaced("home")
+    let out: Vec<str> = []
+    for e in api.list_all(std.Default.default())?.items { out.push(e.reason.clone() ?? "") }
+    out
+}
+
+priv fn pause(seconds: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.seconds(seconds)) ?? () }
+
+test "patterns match names, and half a list is no list" {
+    assert patterns(" a, web-* ,,*") == .Some(["a", "web-*", "*"]) && patterns("") == .Some([])
+    for bad in ["A", "a b", "w*b", "**", "a/b", "é"] { assert patterns("ok, $bad").is_none() }
+    assert matches(["web-*"], "web-1") && matches(["web-*"], "web-") && !matches(["web-*"], "web") && !matches(["web"], "web-1") && !matches([], "a")
+    assert targets(["*"], "home", ["home", "a", "kube-system", "b"]) == ["a", "b"]
+    assert targets(["kube-system", "home"], "home", ["home", "a", "kube-system"]).is_empty()
+}
+
+test "copies follow the original, reach new namespaces, and go when it goes" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "team-a", "team-b", "other", "kube-system"] { add_ns(ns)? }
+        let _ = maps("home").create(map("cfg", "team-*, kube-system", "1"))?
+        let key: kube.core.v1.Secret = kube.core.v1.Secret { metadata: shared("pull", "team-a"), data: one("c2VjcmV0"), type_: .Some("kubernetes.io/dockerconfigjson") }
+        let _ = secrets("home").create(key)?
+        race {
+            { run(rules())? },
+            {
+                pause(3)
+                assert value("team-a", "cfg")? == "1" && value("team-b", "cfg")? == "1"
+                assert value("other", "cfg")? == "-" && value("kube-system", "cfg")? == "-"
+                let s = secrets("team-a").get("pull")?
+                assert s.data == one("c2VjcmV0") && s.type_ == .Some("kubernetes.io/dockerconfigjson") && !s.metadata.labels.contains(SHARE)
+                assert secrets("team-b").get_opt("pull")?.is_none()
+                // A change, a new namespace, and someone meddling with a copy.
+                let _ = maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?
+                pause(3)
+                assert value("team-b", "cfg")? == "2"
+                add_ns("team-c")?
+                pause(3)
+                assert value("team-c", "cfg")? == "2"
+                let _ = maps("team-a").patch("cfg", .Merge("{\"data\":{\"k\":\"mine\",\"extra\":\"x\"},\"metadata\":{\"labels\":{\"kept\":\"yes\"}}}"))?
+                maps("team-b").delete("cfg", std.Default.default())?
+                pause(5)
+                for ns in ["team-a", "team-b", "team-c"] { assert value(ns, "cfg")? == "2" }
+                let a = maps("team-a").get("cfg")?
+                assert a.data == one("2") && a.metadata.labels.lookup("kept") == .Some("yes")
+                // Once settled it leaves things alone.
+                let before = maps("team-a").list(std.Default.default())?.metadata.resource_version
+                pause(60)
+                assert maps("team-a").list(std.Default.default())?.metadata.resource_version == before
+                // Fewer namespaces, then none.
+                let _ = maps("home").patch("cfg", .Merge("{\"metadata\":{\"annotations\":{\"$TO\":\"team-c\"}}}"))?
+                pause(3)
+                assert value("team-a", "cfg")? == "-" && value("team-c", "cfg")? == "2"
+                let _ = maps("home").patch("cfg", .Merge("{\"metadata\":{\"labels\":{\"$SHARE\":null}}}"))?
+                secrets("home").delete("pull", std.Default.default())?
+                pause(3)
+                assert value("team-c", "cfg")? == "-" && value("home", "cfg")? == "2"
+                assert secrets("team-a").get_opt("pull")?.is_none()
+            },
+        }
+    }
+}
+
+test "an object that isn't its copy is left alone" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "a", "b"] { add_ns(ns)? }
+        let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: kube.ObjectMeta.named("cfg"), data: one("theirs") })?
+        let _ = maps("home").create(map("cfg", "*", "1"))?
+        race {
+            { run(rules())? },
+            {
+                pause(3)
+                assert value("a", "cfg")? == "theirs" && value("b", "cfg")? == "1"
+                assert reasons()? == ["NameTaken"]
+                // It looks again in a while, so moving theirs away is enough.
+                maps("a").delete("cfg", std.Default.default())?
+                pause(310)
+                assert value("a", "cfg")? == "1"
+                // Theirs again, and still there after ours have gone.
+                let _ = maps("a").patch("cfg", .Merge("{\"metadata\":{\"labels\":{\"$COPY_OF\":null}}}"))?
+                maps("home").delete("cfg", std.Default.default())?
+                pause(3)
+                assert value("a", "cfg")? == "1" && value("b", "cfg")? == "-"
+            },
+        }
+    }
+}
+
+test "forged and carried-over marks don't cost anyone an object" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "a", "kube-system"] { add_ns(ns)? }
+        let marked = kube.ObjectMeta.named("cfg")
+        marked.labels.insert(COPY_OF.clone(), kube.runtime.code_of("home/cfg"))
+        marked.annotations.insert(FROM.clone(), "home/cfg")
+        // The original with a copy's marks, a marked one in Kubernetes' own namespace, one with
+        // another name, and one whose annotation isn't a key.
+        let _ = maps("home").create(kube.core.v1.ConfigMap { metadata: marked.clone(), data: one("1") })?
+        let _ = maps("kube-system").create(kube.core.v1.ConfigMap { metadata: marked.clone(), data: one("2") })?
+        // Half marked, with the right name.
+        let half = marked.clone()
+        half.annotations = Map.new()
+        let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: half, data: one("5") })?
+        let odd = marked.clone()
+        odd.name = "odd"
+        let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: odd.clone(), data: one("3") })?
+        for from in ["nonsense", "/", "a/b/c", ""] {
+            odd.name = "odd-${from.len()}"
+            odd.annotations.insert(FROM.clone(), from.clone())
+            let _ = maps("a").create(kube.core.v1.ConfigMap { metadata: odd.clone(), data: one("4") })?
+        }
+        race {
+            { run(rules())? },
+            {
+                pause(5)
+                assert value("home", "cfg")? == "1" && value("kube-system", "cfg")? == "2" && value("a", "odd")? == "3"
+                assert maps("a").list_all(std.Default.default())?.items.len() == 6 && value("a", "cfg")? == "5"
+            },
+        }
+    }
+}
+
+test "bad requests change nothing and say why" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "a", "b"] { add_ns(ns)? }
+        let _ = maps("home").create(map("cfg", "a", "1"))?
+        let token: kube.core.v1.Secret = kube.core.v1.Secret { metadata: shared("token", "a"), type_: .Some("kubernetes.io/service-account-token") }
+        let _ = secrets("home").create(token)?
+        // `b` isn't allowed to share.
+        let _ = maps("b").create(map("sneaky", "a", "1"))?
+        race {
+            { run(rules())? },
+            {
+                pause(3)
+                assert secrets("a").get_opt("token")?.is_none() && value("a", "sneaky")? == "-"
+                assert reasons()? == ["NotShared"]
+                // A typo must not remove what's there.
+                let _ = maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"},\"metadata\":{\"annotations\":{\"$TO\":\"a b\"}}}"))?
+                pause(3)
+                assert value("a", "cfg")? == "1" && reasons()? == ["NotShared", "NotShared"]
+                let _ = maps("home").patch("cfg", .Merge("{\"metadata\":{\"annotations\":{\"$TO\":\"a\"}}}"))?
+                pause(3)
+                assert value("a", "cfg")? == "2"
+            },
+        }
+    }
+}
+
+test "a copy that can't be updated is replaced, and one bad namespace doesn't hold up the rest" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "a", "b"] { add_ns(ns)? }
+        let _ = maps("home").create(map("cfg", "a, b", "1"))?
+        let ask: kube.runtime.Request<kube.core.v1.ConfigMap> = kube.runtime.Request { ns: "home", name: "cfg", object: .Some(maps("home").get("cfg")?) }
+        provide { ClosedNamespace("a") } {
+            let end: Result<kube.runtime.Action, kube.Error> = try reconcile<kube.core.v1.ConfigMap>(rules(), ask)
+            assert end is .Err { .. }
+        }
+        assert value("a", "cfg")? == "-" && value("b", "cfg")? == "1"
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask)?
+        // Nothing to do means no writes at all.
+        let sent = writes()
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask)?
+        assert writes() == sent
+        let first = maps("a").patch("cfg", .Merge("{\"immutable\":true}"))?
+        ask.object = .Some(maps("home").patch("cfg", .Merge("{\"data\":{\"k\":\"2\"}}"))?)
+        let _ = reconcile<kube.core.v1.ConfigMap>(rules(), ask)?
+        let second = maps("a").get("cfg")?
+        assert second.data == one("2") && second.immutable.is_none() && second.metadata.uid != first.metadata.uid
+        // What we last saw said it was gone, but the server says otherwise.
+        ask.object = .None
+        assert reconcile<kube.core.v1.ConfigMap>(rules(), ask)? is .RequeueAfter { .. }
+        assert value("a", "cfg")? == "2"
+    }
+}
+
+priv fn writes() -> u64 needs { kube.Server.MemoryControl } {
+    kube.Server.MemoryControl.requests().filter { r => !r.starts_with("Get ") && !r.starts_with("Watch ") }.len()
+}
+
+/// Refuses writes to one namespace, as a full quota would.
+priv layer ClosedNamespace(move ns: str): kube.Server needs { kube.Server } {
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        if req.verb != .Get && req.path.contains("/namespaces/$ns/") { return kube.Reply { code: 403, body: "{\"kind\":\"Status\",\"reason\":\"Forbidden\",\"message\":\"full\"}" } }
+        kube.Server.call(req)?
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
+}
+
+priv const PLACES: [str; 3] = ["a", "b", "c"]
+
+/// Does one random thing, as a user or the network would.
+priv fn meddle(what: u64, which: u64, tag: str) needs { kube.Server, kube.Server.MemoryControl } fails { kube.Error } {
+    let name = "s${which % 2}"
+    let ns: str = PLACES[which % 3].clone()
+    let lists: [str; 6] = ["a, b", "*", "c", "", "b, nowhere", "a b"]
+    match what {
+        0 => kube.Server.MemoryControl.fail_next(0, "cut"),
+        1 => kube.Server.MemoryControl.fail_next(503, "Unavailable"),
+        2 => kube.Server.MemoryControl.fail_next(409, "Conflict"),
+        3 => kube.Server.MemoryControl.compact(),
+        4 | 5 => {
+            // Create it, or change its contents and who gets it.
+            let x = map(name, lists[which % 6], tag)
+            if maps("home").get_opt(name)? is .Some(old) {
+                x.metadata.resource_version = old.metadata.resource_version.clone()
+                let _ = maps("home").replace(x)?
+            } else { let _ = maps("home").create(x)? }
+        },
+        6 => maps("home").delete(name, std.Default.default())?,
+        7 => { let _ = maps("home").patch(name, .Merge("{\"metadata\":{\"labels\":{\"$SHARE\":\"no\"}}}"))? },
+        8 => {
+            // As Kubernetes does it: the contents go before the namespace.
+            for x in maps(ns).list_all(std.Default.default())?.items { if x.metadata.name != "theirs" { maps(ns).delete(x.metadata.name, std.Default.default())? } }
+            namespaces().delete(ns, std.Default.default())?
+        },
+        9 => add_ns(ns)?,
+        10 => { let _ = maps(ns).patch(name, .Merge("{\"data\":{\"k\":\"meddled\"}}"))? },
+        _ => maps(ns).delete(name, std.Default.default())?,
+    }
+}
+
+/// Whether every namespace has just what it should.
+priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
+    for name in ["s0", "s1"] {
+        let source = maps("home").get_opt(name)?
+        for ns in PLACES {
+            // `b` already had an `s1`, which must never change.
+            if ns == "b" && name == "s1" {
+                assert value(ns, name)? == "theirs"
+                continue
+            }
+            let want = "-"
+            if source is .Some(x) {
+                let to = x.metadata.annotations.lookup(TO) ?? ""
+                if is_shared(x.metadata) {
+                    // A broken list freezes things as they are.
+                    if to == "a b" { continue }
+                    if (to == "*" || to.contains(ns) && to != "nowhere") && namespaces().get_opt(ns)?.is_some() { want = x.data.lookup("k") ?? "" }
+                }
+            }
+            // The fake keeps no rule that an object's namespace has to exist.
+            if value(ns, name)? != want { return false }
+        }
+    }
+    true
+}
+
+test "copies end up right whatever happens, even while it's down" (seed: u64, mut t: std.Tape) {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        for ns in ["home", "a", "b", "c"] { add_ns(ns)? }
+        let theirs = maps("b").create(kube.core.v1.ConfigMap { metadata: kube.ObjectMeta.named("s1"), data: one("theirs") })?
+        // Draw the whole story first, because the tape can't be used from another task.
+        let story: Vec<(u64, u64, i64)> = []
+        for _ in 0..12 { story.push((t.pick(12), t.pick(6), t.pick(3).to_i64())) }
+        for round in 0..2 {
+            // Some things happen while it's down, and the rest while it's running.
+            for i in round * 6..round * 6 + 2 { if story[i].0 != 2 { let _ = try_meddle(story[i], "v$i") } }
+            race {
+                // One type is enough here, and the test VM has little memory.
+                { share<kube.core.v1.ConfigMap>(rules())? },
+                {
+                    // Lists come first, and a real one never meets a conflict.
+                    pause(5)
+                    for i in round * 6 + 2..round * 6 + 6 {
+                        pause(story[i].2)
+                        let _ = try_meddle(story[i], "v$i")
+                    }
+                    let ok = false
+                    for _ in 0..60 {
+                        pause(5)
+                        ok = settled() ?? false
+                        if ok { break }
+                    }
+                    assert ok
+                },
+            }
+        }
+        // Not so much as a new version.
+        if namespaces().get_opt("b")?.is_some() { assert maps("b").get("s1")?.metadata.resource_version == theirs.metadata.resource_version }
+    }
+}
+
+/// `false` if it made no sense just then, such as deleting what isn't there.
+priv fn try_meddle(step: (u64, u64, i64), tag: str) -> bool needs { kube.Server, kube.Server.MemoryControl } {
+    // Leave the object that isn't ours to share out of it: only we could get that wrong.
+    let on_theirs = (step.0 == 10 || step.0 == 11) && step.1 % 3 == 1 && step.1 % 2 == 1
+    if on_theirs || (step.0 == 8 && step.1 % 3 == 1) { return false }
+    try { meddle(step.0, step.1, tag)?; true } catch { _ => false }
+}

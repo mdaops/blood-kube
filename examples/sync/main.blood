@@ -1,0 +1,36 @@
+/// Keeps copies of Secrets and ConfigMaps in other namespaces. In a pod it uses the pod's service
+/// account, and anywhere else your kubeconfig.
+///
+///     sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME]
+///
+/// `--sources` says which namespaces may share things, such as `platform,shared-*`. Anyone who can
+/// write in one of them can put a Secret into any namespace, so keep the list short.
+/// `--namespace` is where its lease lives.
+namespace sync_operator
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
+        let args = std.os.args()
+        try {
+            let sources = option(args, "--sources") ?? ""
+            let rules = Rules { sources: patterns(sources) ?? [] }
+            if rules.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME]" } }
+            let c = kubeconfig.find(option(args, "--context"))?
+            let e = kube.runtime.Election {
+                ns: option(args, "--namespace") ?? c.ns, name: "sync-operator", identity: kube.runtime.identity()?,
+            }
+            provide { kubeconfig.Server(c.clone()), kube.runtime.LogToStderr } { kube.runtime.serve(e) { try run(rules) }? }
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("sync-operator: ${e.describe()}")
+                1
+            },
+        }
+    }
+}
+
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name { return args.get_cloned(i + 1) } }
+    .None
+}

@@ -78,7 +78,7 @@ pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
     }
     if lost.try_recv() is .Ok(err) { fail err.clone() }
     // A cancelled task can't use the network, so then the lease just runs out.
-    if !cancelled() { give_up(e) }
+    if !cancelled() { resign(e) }
     if end is .Err(err) { fail err.clone() }
 }
 
@@ -162,15 +162,23 @@ priv fn try_lead(e: Election, mut seen: Sighting) -> Claim needs { kube.Server, 
     } catch { err => if err.is_conflict() { .Unsure } else { fail err } }
 }
 
-priv fn give_up(e: Election) needs { kube.Server, std.Log } {
+/// Gives the lease up if this copy still has it, so the next needn't wait for it to run out. Call it
+/// after cancelling `elected`, once the work has stopped: a cancelled task can't do it for itself.
+pub fn resign(e: Election) needs { kube.Server, std.Log } {
     let api: kube.Api<Lease> = kube.Api.namespaced(e.ns)
     try {
-        let lease = api.get(e.name)?
+        let .Some(lease) = api.get_opt(e.name)? else { return }
         if lease.spec.holder == .Some(e.identity.clone()) {
             lease.spec.holder = .Some("")
             let _ = api.replace(lease)?
         }
     } catch { err => std.Log.warn("releasing ${e.name}: ${err.describe()}") }
+}
+
+/// A name no other copy will have, even one on the same machine.
+pub fn identity() -> str needs { std.sys.Env, std.sys.Random } fails { kube.Error } {
+    let bytes = try { std.sys.Random.bytes(16)? } catch { _ => fail kube.Error.Invalid { detail: "no random numbers" } }
+    "${std.sys.Env.var("HOSTNAME") ?? "local"}-${code_of(std.json.encode(bytes))}"
 }
 
 /// `metav1.MicroTime`, which insists on six decimals.

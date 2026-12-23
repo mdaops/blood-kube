@@ -1,0 +1,43 @@
+/// Which namespaces get a copy. Nothing here touches the cluster.
+namespace sync_operator
+
+/// What the person running the operator allows.
+pub struct Rules {
+    /// Namespaces that may share things, as patterns.
+    pub sources: Vec<str>,
+}
+
+/// Reads a list such as `team-a, web-*`. A `*` may only end a pattern. `.None` if any part of the
+/// list isn't a pattern, because half a list would remove copies that should stay.
+pub fn patterns(text: str) -> Option<Vec<str>> {
+    let all: Vec<str> = []
+    for part in text.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        let stem = if p.ends_with("*") { p[0..p.len() - 1].clone() } else { p.clone() }
+        // Slicing needs whole characters, and every allowed one is a single byte.
+        if !stem.is_ascii() { return .None }
+        for i in 0..stem.len() {
+            if !"abcdefghijklmnopqrstuvwxyz0123456789-".contains(stem[i..i + 1]) { return .None }
+        }
+        all.push(p.clone())
+    }
+    .Some(all)
+}
+
+pub fn matches(all: Vec<str>, name: str) -> bool {
+    for p in all {
+        if p == name || (p.ends_with("*") && name.starts_with(p[0..p.len() - 1])) { return true }
+    }
+    false
+}
+
+/// Kubernetes keeps names that start with `kube-` for itself.
+pub fn is_reserved(ns: str) -> bool { ns.starts_with("kube-") }
+
+pub fn may_share(rules: Rules, ns: str) -> bool { matches(rules.sources, ns) }
+
+/// Which of these namespaces should have a copy of something in `home`.
+pub fn targets(to: Vec<str>, home: str, namespaces: Vec<str>) -> Vec<str> {
+    namespaces.filter { ns => ns != home && !is_reserved(ns) && matches(to, ns) }
+}

@@ -50,7 +50,7 @@ priv fn direct(config: kube.Config, ns: str, ca: str, copy: str) needs { Machine
 priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { kube.Error } {
     provide { kube.Server.Live(config.clone()) } {
         if !copy.is_empty() {
-            provide { demo.ToStderr, demo.operator.Dns.Pretend } { operate(ns, copy)? }
+            provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend } { operate(ns, copy)? }
             return
         }
         let text = std.text.join(everything(ns)?, "\n")
@@ -58,41 +58,8 @@ priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { k
     }
 }
 
-/// Runs the operator until it fails or is told to stop. A pod's first process gets no default
-/// handling of `SIGTERM`, so without this Kubernetes would wait 30 seconds and then kill it.
+/// Runs the operator until it fails or is told to stop.
 pub fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals } fails { kube.Error } {
-    let signals = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
-    let failed: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
-    scope {
-        let work = fork {
-            let end: Result<(), kube.Error> = try lead(ns, copy)
-            if end is .Err(e) { let _ = failed.send(e.clone()) }
-        }
-        let going = true
-        while going {
-            let got = std.sys.Signals.wait(signals, .Some(500_000_000)) ?? .None
-            going = got.is_none() && failed.len() == 0
-        }
-        std.tasks.Task.cancel(move work)
-    }
-    std.sys.SignalWatcher.close(move signals) ?? ()
-    let last = failed.try_recv()
-    std.sync.Channel.release(move failed)
-    if last is .Ok(e) { fail e.clone() }
-    std.Log.info("stopped")
-}
-
-priv fn lead(ns: str, copy: str) needs { demo.operator.Uses } fails { kube.Error } {
     let e = kube.runtime.Election { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
-    kube.runtime.elected(e) { try demo.operator.run(ns) }?
-}
-
-/// One line for each event.
-pub layer demo.ToStderr: std.Log needs { std.sys.Stdio, std.sys.Clock } {
-    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Info.severity() }
-    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) {
-        std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())} ${level.as_str()} $msg")
-    }
-    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+    kube.runtime.serve(e) { try demo.operator.run(ns) }?
 }

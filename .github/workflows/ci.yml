@@ -15,3 +15,4 @@ jobs:
       - run: blood check
       - run: blood test
       - run: blood build demo_local.main -o ./demo-local-bin
+      - run: blood build sync_operator.main -o ./sync-operator-bin

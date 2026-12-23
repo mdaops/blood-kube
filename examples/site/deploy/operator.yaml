@@ -1,4 +1,4 @@
-# Two copies of the operator, of which one works at a time. Apply demo/site-crd.yaml and
+# Two copies of the operator, of which one works at a time. Apply examples/site/site-crd.yaml and
 # rbac.yaml first.
 apiVersion: apps/v1
 kind: Deployment

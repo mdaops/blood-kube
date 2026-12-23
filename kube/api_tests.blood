@@ -110,7 +110,7 @@ test "finalizers hold a deleted object until they are done" {
         assert sites().get_opt("s")?.is_none()
         // Deleting by uid spares a newer object with the same name.
         let _ = sites().create(site("s", "b"))?
-        let spared = try { sites().delete("s", DeleteOptions { uid: .Some(made.metadata.uid.clone()), propagation: .None })?; false } catch { e => e.is_conflict() }
+        let spared = try { sites().delete("s", DeleteOptions { uid: .Some(made.metadata.uid.clone()), ..std.Default.default() })?; false } catch { e => e.is_conflict() }
         assert spared
     }
 }
@@ -214,5 +214,20 @@ test "an object just read can be applied" {
         let made = maps().create(config_map("a", "1"))?
         made.metadata.managed_fields.push(Json { json: "{\"manager\":\"x\"}" })
         assert maps().apply(made, ApplyOptions { field_manager: "me" })?.metadata.uid == made.metadata.uid
+    }
+}
+
+test "an update that leaves out the namespace keeps it" {
+    provide { kube.Server.Memory } {
+        let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+        let made = api.create(kube.core.v1.ConfigMap { metadata: ObjectMeta.named("a") })?
+        let next = ObjectMeta.named("a")
+        next.resource_version = made.metadata.resource_version.clone()
+        let _ = api.replace(kube.core.v1.ConfigMap { metadata: next, immutable: .Some(false) })?
+        assert api.get("a")?.metadata.ns == "default"
+        // Deleting by version spares it if it has changed since.
+        let old = DeleteOptions { resource_version: .Some(made.metadata.resource_version.clone()), ..std.Default.default() }
+        let spared = try { api.delete("a", old)?; false } catch { e => e.is_conflict() }
+        assert spared
     }
 }

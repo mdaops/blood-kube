@@ -90,7 +90,7 @@ pub fn everything(ns: str) -> Vec<str> needs { kube.Server } fails { kube.Error 
     anything.delete("demo-loose", std.Default.default())?
 
     for item in maps.list_all(ours)?.items {
-        maps.delete(item.metadata.name, kube.DeleteOptions { uid: .Some(item.metadata.uid.clone()), propagation: .Some(.Background) })?
+        maps.delete(item.metadata.name, kube.DeleteOptions { uid: .Some(item.metadata.uid.clone()), propagation: .Some(.Background), ..std.Default.default() })?
     }
     log.push(try { maps.delete("demo-a", std.Default.default())?; "deleted twice" } catch { e => "delete again: ${text(e)}" })
 

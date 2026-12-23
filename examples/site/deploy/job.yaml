@@ -1,4 +1,4 @@
-# Runs the scenario once, inside the cluster. Apply demo/site-crd.yaml and rbac.yaml first.
+# Runs the scenario once, inside the cluster. Apply examples/site/site-crd.yaml and rbac.yaml first.
 apiVersion: batch/v1
 kind: Job
 metadata: {name: kube-demo, namespace: default}

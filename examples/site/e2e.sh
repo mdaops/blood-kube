@@ -4,9 +4,9 @@
 # build (`libssl-dev` on Debian and Ubuntu). Use a test cluster, such as one from `kwokctl create cluster` or
 # `kind create cluster`. Everything happens in the namespace kube-demo-e2e, which it deletes.
 #
-#     sh demo/e2e.sh
+#     sh examples/site/e2e.sh
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 ns=kube-demo-e2e
 dir=$(mktemp -d)
 echo "Cluster: $(kubectl config current-context)"
@@ -43,7 +43,7 @@ hosts() { k get pods -l site=shop --field-selector=status.phase=Running -o 'json
 left() { k get deployments,pods,configmaps -o name | grep -cE '/shop' || :; }
 
 blood build demo_local.main -o "$dir/demo" >/dev/null
-kubectl apply -f demo/site-crd.yaml >/dev/null
+kubectl apply -f examples/site/site-crd.yaml >/dev/null
 kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
 kubectl create namespace $ns >/dev/null
 DEMO_OPERATOR=e2e "$dir/demo" operator --namespace $ns 2>"$dir/operator.log" & op=$!
@@ -67,4 +67,8 @@ eventually "undoes a manual change" 5 k get deployment shop -o 'jsonpath={.spec.
 eventually "and is ready again" true ready
 k delete site shop --timeout=60s >/dev/null
 eventually "cleans everything up" 0 left
+kill "$op"
+wait "$op" || { op=; echo "FAIL  it didn't stop tidily"; exit 1; }
+op=
+echo "ok    stops when told to"
 echo "All good."

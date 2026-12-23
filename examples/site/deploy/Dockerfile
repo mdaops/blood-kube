@@ -1,4 +1,4 @@
-# From the workspace root: docker build -f deploy/Dockerfile -t kube-demo .
+# From the workspace root: docker build -f examples/site/deploy/Dockerfile -t kube-demo .
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git libc6-dev
 RUN curl -fsSLo /tmp/install.sh https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh \

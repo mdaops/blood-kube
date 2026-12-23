@@ -125,3 +125,70 @@ test "a short outage doesn't cost the lease" {
         assert all.len() == 1 && all[0].2 - all[0].1 >= 60_000
     }
 }
+
+priv fn config(name: str) -> kube.core.v1.ConfigMap { kube.core.v1.ConfigMap { metadata: kube.ObjectMeta.named(name) } }
+
+test "a new list brings back what has gone since the last" {
+    let store: Map<str, kube.core.v1.ConfigMap> = Map.new()
+    let q = Queue.new()
+    let all: Map<str, kube.core.v1.ConfigMap> = Map.new()
+    all.insert("d/a", config("a"))
+    all.insert("d/b", config("b"))
+    hear(mut store, mut q, .All { objects: all.clone() })?
+    assert q.take(0).is_some() && q.take(0).is_some() && q.is_empty()
+    let _ = all.remove("d/a")
+    hear(mut store, mut q, .All { objects: all })?
+    assert q.take(0) == .Some("d/a") && q.take(0) == .Some("d/b") && q.is_empty() && store.len() == 1
+}
+
+test "an annotation links only if it could be a key" {
+    let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
+    let nodes: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.Namespace>()
+    let m = kube.ObjectMeta.named("x")
+    assert linked(m, .Annotation { name: "from" }, maps).is_none()
+    for bad in ["", "a", "/", "a/", "/a", "a/b/c"] {
+        m.annotations.insert("from", bad.clone())
+        assert linked(m, .Annotation { name: "from" }, maps).is_none()
+    }
+    assert linked(m, .Annotation { name: "to" }, nodes).is_none()
+    m.annotations.insert("from", "a/b")
+    assert linked(m, .Annotation { name: "from" }, maps) == .Some("a/b") && linked(m, .Annotation { name: "from" }, nodes).is_none()
+    m.annotations.insert("from", "/b")
+    assert linked(m, .Annotation { name: "from" }, nodes) == .Some("/b")
+}
+
+/// Can't list ConfigMaps for the first five seconds.
+priv layer kube.Server.SlowMaps: kube.Server needs { kube.Server, std.sys.Clock } {
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        if req.path.ends_with("/configmaps") && std.sys.Clock.now() < 5_000_000_000 { fail .Transport { detail: "not yet" } }
+        kube.Server.call(req)?
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
+}
+
+test "nothing is called gone before the first list" {
+    let asked: std.sync.Channel<(str, bool)> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
+        let _ = maps.create(config("here"))?
+        for name in ["here", "gone"] {
+            let m = kube.ObjectMeta.named(name)
+            m.annotations.insert("from", "d/$name")
+            let _ = secrets.create(kube.core.v1.Secret { metadata: m })?
+        }
+        let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps, watches: [Watch { resource: secrets.resource.clone(), to: .Annotation("from") }] }
+        race {
+            { provide { kube.Server.SlowMaps } { run(c) { ask =>
+                let _ = asked.send((ask.name.clone(), ask.object.is_some()))
+                let done: Result<Action, kube.Error> = .Ok(.Done)
+                done
+            }? } },
+            { std.tasks.sleep(std.time.seconds(30)) ?? () },
+        }
+    }
+    let all: Vec<(str, bool)> = []
+    while asked.try_recv() is .Ok(x) { all.push(x.clone()) }
+    assert all.contains(("here", true)) && all.contains(("gone", false)) && !all.contains(("here", false))
+}

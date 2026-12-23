@@ -8,3 +8,5 @@
 *.obj
 /kube-demo
 /demo-local-bin
+/sync-operator-bin
+/sync-operator
