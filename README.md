@@ -16,7 +16,7 @@ and the Kubernetes docs, so Go users can find their way around.
 | Package | What it does | Go equivalent | kube-rs equivalent |
 |---|---|---|---|
 | [`kube`](kube/) | Typed client, every verb, watch, in-cluster sign-in, an in-memory fake API server, 29 generated kinds | `client-go` | `kube-client`, `kube-core` |
-| [`kube.runtime`](kube/runtime/) | Controllers, work queue, finalizers, leader election, events, metrics, health checks, rate limits, clean shutdown | `controller-runtime` | `kube-runtime` |
+| [`kube.runtime`](kube/runtime/) | Controllers, work queue, finalizers, leader election, events, metrics, health checks, rate limits, admission webhooks, clean shutdown | `controller-runtime` | `kube-runtime` |
 | [`kube-gen`](kube-gen/) | Writes Blood types from Kubernetes' OpenAPI description and from CRDs | code generators | `k8s-openapi`, `kopium` |
 | [`kubeconfig`](kubeconfig/) | Connects the way `kubectl` does: client certificates, tokens, login commands | `clientcmd` | `kube::config` |
 | [`openssl`](openssl/) | TLS from OpenSSL 3, for Blood's `http`. Not Kubernetes-specific | none | `openssl` |
@@ -114,6 +114,7 @@ Not yet tested: login commands against real EKS, GKE or AKS.
 ## Limits
 
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
+- Admission webhooks are served with Blood's own TLS too.
 - `kubeconfig` reuses connections. `kube.Server.Live` opens a new one for every call.
 
 Each package's README lists its own limits.
@@ -122,9 +123,8 @@ Each package's README lists its own limits.
 
 What operators need comes first.
 
-1. Admission webhooks: checking objects, or filling in defaults, as they're saved.
-2. CRDs with several versions, and conversion between them.
-3. Leader election proved with Blood's `verify` model checker.
+1. CRDs with several versions, and conversion between them.
+2. Leader election proved with Blood's `verify` model checker.
 
 Not planned: `exec` and port-forward, which are for tools like `kubectl` more than for operators. Proxies and
 impersonation can come when someone needs them.

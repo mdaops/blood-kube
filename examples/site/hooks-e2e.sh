@@ -1,0 +1,75 @@
+#!/bin/sh
+# Checks the operator's admission webhooks, with the operator running in the cluster. Build its image and
+# load it first, into a test cluster such as one from `kind create cluster`:
+#
+#     docker build -f examples/site/deploy/Dockerfile -t kube-demo . && kind load docker-image kube-demo
+#     sh examples/site/hooks-e2e.sh
+#
+# It needs `openssl` for a certificate. It works in the namespace `default`, and cleans up after itself.
+set -eu
+cd "$(dirname "$0")/../.."
+dir=$(mktemp -d)
+echo "Cluster: $(kubectl config current-context)"
+cleanup() {
+    code=$?
+    [ "$code" = 0 ] || { echo "Operator logs:"; kubectl logs -l app=site-operator --prefix --tail=20 2>/dev/null || :; }
+    kubectl delete mutatingwebhookconfiguration,validatingwebhookconfiguration site-operator --ignore-not-found >/dev/null 2>&1 || :
+    kubectl delete deployment,service site-operator --ignore-not-found >/dev/null 2>&1 || :
+    for s in one two three; do
+        kubectl patch site $s --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || :
+        kubectl delete site $s --ignore-not-found --wait=false >/dev/null 2>&1 || :
+    done
+    kubectl delete secret site-operator-tls --ignore-not-found >/dev/null 2>&1 || :
+    kubectl delete -f examples/site/deploy/rbac.yaml --ignore-not-found >/dev/null 2>&1 || :
+    rm -rf "$dir"
+}
+trap cleanup EXIT
+fail() { echo "FAIL  $1"; exit 1; }
+
+# A certificate for the Service, from an authority of its own.
+certificate() {
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=$1" -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
+    openssl req -newkey "$2" $3 -nodes -subj /CN=site-operator -keyout "$dir/tls.key" -out "$dir/tls.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:site-operator.default.svc\nextendedKeyUsage=serverAuth\n' >"$dir/ext"
+    openssl x509 -req -in "$dir/tls.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 2 -extfile "$dir/ext" -out "$dir/tls.crt" 2>/dev/null
+    kubectl create secret tls site-operator-tls --cert="$dir/tls.crt" --key="$dir/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+site() { printf 'apiVersion: example.com/v1\nkind: Site\nmetadata: {name: %s, namespace: default}\nspec: {host: %s, replicas: 0}\n' "$1" "$2"; }
+
+certificate first ec "-pkeyopt ec_paramgen_curve:P-256"
+kubectl apply -f examples/site/site-crd.json -f examples/site/deploy/rbac.yaml >/dev/null
+kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
+sed "s/CA_BUNDLE/$(base64 <"$dir/ca.crt" | tr -d '\n')/" examples/site/deploy/hooks.yaml | kubectl apply -f - >/dev/null
+kubectl rollout status deployment/site-operator --timeout=90s >/dev/null
+echo "ok    both copies answer"
+
+# The Service takes a moment to find its pods.
+i=0
+until site one Shop.Example | kubectl apply -f - >/dev/null 2>"$dir/why"; do i=$((i + 1)); [ $i -lt 20 ] || fail "$(cat "$dir/why")"; sleep 0.5; done
+echo "ok    the API server reaches them (after $i tries)"
+[ "$(kubectl get site one -o 'jsonpath={.spec.host}')" = shop.example ] || fail "the host isn't in lowercase"
+echo "ok    a host is changed to lowercase"
+if out=$(site two SHOP.example | kubectl apply -f - 2>&1); then fail "two sites have the same host"; fi
+case $out in *"the site one already answers to shop.example"*) ;; *) fail "it doesn't say why: $out" ;; esac
+echo "ok    a host that's taken is refused, and kubectl says why"
+site two other.example | kubectl apply -f - >/dev/null
+echo "ok    another host is fine"
+i=0
+while [ $i -lt 40 ]; do i=$((i + 1)); kubectl patch site two --type=merge -p "{\"spec\":{\"replicas\":$((i % 2))}}" >/dev/null || fail "a change was refused"; done
+echo "ok    40 changes in a row, over both copies"
+
+# An RSA key this time, as cert-manager makes by default. The pods see a changed Secret within a minute or two.
+certificate second rsa:2048 ""
+for c in mutating validating; do
+    kubectl patch ${c}webhookconfiguration site-operator --type=json -p "[{\"op\":\"replace\",\"path\":\"/webhooks/0/clientConfig/caBundle\",\"value\":\"$(base64 <"$dir/ca.crt" | tr -d '\n')\"}]" >/dev/null
+done
+i=0
+until [ "$(kubectl logs -l app=site-operator --tail=-1 | grep -c "certificate has changed")" -ge 2 ]; do
+    i=$((i + 1)); [ $i -lt 100 ] || fail "it never took the new certificate"; sleep 2
+done
+sleep 1
+i=0
+while [ $i -lt 10 ]; do i=$((i + 1)); site three Third.Example | kubectl apply -f - >/dev/null || fail "refused with the new certificate"; kubectl patch site three --type=merge -p '{"spec":{"host":"X.example"}}' >/dev/null; done
+[ "$(kubectl get pods -l app=site-operator -o 'jsonpath={.items[*].status.containerStatuses[0].restartCount}')" = "0 0" ] || fail "a pod restarted"
+echo "ok    a new certificate is used without a restart"
+echo "All good."

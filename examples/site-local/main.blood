@@ -24,7 +24,7 @@ pub fn main() -> u8 {
                         let text = std.text.join(demo.everything(ns)?, "\n")
                         std.sys.Stdio.write_out("$text\n") ?? ()
                     },
-                    "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local")? },
+                    "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null, kube.runtime.Admission.None } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local", .None)? },
                     "pods" => for line in pods(ns)? { std.sys.Stdio.write_out("$line\n") ?? () },
                     _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator|pods [--context NAME] [--namespace NAME]" },
                 }

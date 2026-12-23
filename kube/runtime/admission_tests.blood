@@ -1,0 +1,124 @@
+/// Admission webhooks: what's asked and answered, and the server that does it.
+namespace kube.runtime
+
+@derive(std.Json, Eq)
+priv struct Shop { metadata: kube.ObjectMeta, spec: ShopSpec }
+
+@derive(std.Json, Eq)
+priv struct ShopSpec { host: str, copies: i64 = 1 }
+
+priv layer ShopRules: Admission {
+    fn decide(ask: Ask) -> Decision {
+        if ask.operation == .Delete { return if ask.old.is_some() && ask.object.is_none() { .Deny("${ask.user} may not delete ${ask.ns}/${ask.name}") } else { .Allow } }
+        if ask.hook == "warn" { return .Warn(["careful \"now\""]) }
+        let shop = try { ask.read<Shop>()? } catch { e => return .Deny(e.describe()) }
+        shop.spec.host = std.text.ascii_lower_str(shop.spec.host)
+        try { ask.change(shop)? } catch { e => .Deny(e.describe()) }
+    }
+}
+
+priv fn asking(operation: str, object: str, old: str) -> str {
+    "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"request\":{\"uid\":\"u-1\",\"kind\":{\"group\":\"example.com\",\"version\":\"v1\",\"kind\":\"Shop\"},\"name\":\"a\",\"namespace\":\"d\",\"operation\":\"$operation\",\"userInfo\":{\"username\":\"jo\",\"groups\":[\"g\"]},\"object\":$object,\"oldObject\":$old,\"dryRun\":false,\"options\":null}}"
+}
+
+priv fn shop(host: str) -> str { "{\"metadata\":{\"name\":\"a\"},\"spec\":{\"host\":\"$host\",\"extra\":{\"kept\":[1]}}}" }
+
+test "each decision becomes the answer Kubernetes expects" {
+    let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":\"u-1\""
+    provide { ShopRules } {
+        assert review("sites", asking("CREATE", shop("ok"), "null")) == .Some("$start,\"allowed\":true}}")
+        assert review("warn", asking("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"allowed\":true,\"warnings\":[\"careful \\\"now\\\"\"]}}")
+        assert review("sites", asking("DELETE", "null", shop("ok"))) == .Some("$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":\"jo may not delete d/a\"}}}")
+        // Nothing but the host changes: not the default the type fills in, or the field it doesn't know.
+        let patch = std.enc.base64_str("[{\"op\":\"replace\",\"path\":\"/spec/host\",\"value\":\"loud\"}]", .Standard)
+        assert review("sites", asking("CREATE", shop("LOUD"), "null")) == .Some("$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"$patch\"}}")
+        for bad in ["", "[]", "{}", asking("DANCE", "null", "null")] { assert review("sites", bad).is_none() }
+    }
+    provide { Admission.None } { assert review("x", asking("CREATE", "null", "null")) == .Some("$start,\"allowed\":true}}") }
+}
+
+test "a patch says what changed, and only that" {
+    assert kube.json_patch("{\"a\":1,\"b\":{\"c\":[1,2]}}", "{\"b\":{\"c\":[1,2]},\"a\":1}") == "[]"
+    assert kube.json_patch("{\"a\":1,\"x/y~z\":1}", "{\"b\":{\"c\":2},\"x/y~z\":2}")
+        == "[{\"op\":\"add\",\"path\":\"/b\",\"value\":{\"c\":2}},{\"op\":\"replace\",\"path\":\"/x~1y~0z\",\"value\":2},{\"op\":\"remove\",\"path\":\"/a\"}]"
+    assert kube.json_patch("{\"l\":[1,2]}", "{\"l\":[2]}") == "[{\"op\":\"replace\",\"path\":\"/l\",\"value\":[2]}]"
+    // `n` is the type's own default, and `u` is unknown to it.
+    let after = kube.changed_like("{\"u\":1,\"m\":{\"p\":1,\"q\":2}}", "{\"n\":5,\"m\":{\"p\":1}}", "{\"n\":5,\"m\":{\"r\":3}}")?
+    assert std.json.decode<std.json.Value>(after)? == std.json.decode<std.json.Value>("{\"u\":1,\"m\":{\"q\":2,\"r\":3}}")?
+}
+
+test "the page takes reviews and nothing else" {
+    provide { ShopRules, HookPages } {
+        let good = http.call_req(http.TestReq.post("/sites").body_text(asking("CREATE", shop("ok"), "null")))
+        assert good.is_ok() && good.body_text()?.contains("\"uid\":\"u-1\"")
+        assert !http.call_req(http.TestReq.post("/sites").body_text("hello")).is_ok()
+        assert !http.call_req(http.TestReq.get("/sites")).is_ok()
+    }
+}
+
+priv fn hook_key(tag: u8) -> [u8; 32] {
+    let k: [u8; 32] = [0; 32]
+    k[0] = tag
+    k[31] = tag
+    k
+}
+
+/// A certificate for 127.0.0.1 from an authority of its own, that authority, and the key, all as PEM.
+priv fn hook_pair(tag: u8) -> (str, str, str) fails { tls.CertWriteError } {
+    let valid = tls.CertValidity { not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }, not_after: std.time.Timestamp { ns: 2_500_000_000_000_000_000 } }
+    let serial: [u8; 16] = [0; 16]
+    serial[0] = 128
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "hooks $tag", key: hook_key(tag), serial, validity: valid })?
+    serial[15] = tag
+    let leaf = tls.cert_leaf_p256("127.0.0.1", valid, ca.view_of(), hook_key(tag), hook_key(tag + 1), serial)?
+    (std.bytes.to_str(tls.cert_pem(leaf.view_of()).view_of()) ?? "", std.bytes.to_str(tls.cert_pem(ca.view_of()).view_of()) ?? "", std.bytes.to_str(tls.p256_pkcs8_pem(hook_key(tag + 1))?.view_of()) ?? "")
+}
+
+/// Asks over HTTPS, trusting only what's in `ca`: the code, or 0 if it can't connect.
+priv fn ask_over_tls(ca: str) -> u64 needs { kube.Network, std.sys.Random } {
+    provide { kube.RootsFrom(ca.clone()) } { provide { kube.Server.Live(kube.Config { base: "https://127.0.0.1:19443" }) } {
+        try { kube.Server.call(kube.Request { verb: .Create, path: "/sites", body: asking("CREATE", shop("ok"), "null") })?.code } catch { _ => 0 }
+    } }
+}
+
+/// Tries for up to five seconds.
+priv fn answers(ca: str) -> bool needs { kube.Network, std.sys.Random } {
+    for _ in 0..50 {
+        if ask_over_tls(ca) == 200 { return true }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    false
+}
+
+test "a renewed certificate is used without a restart" {
+    let story: Vec<bool> = []
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, ShopRules } {
+        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        defer std.r#test.TempDir.close(move dir) ?? ()
+        let at = dir.path().clone()
+        let (first, second) = (hook_pair(10)?, hook_pair(20)?)
+        std.sys.write_text("$at/ca1", first.1)?
+        std.sys.write_text("$at/ca2", second.1)?
+        std.sys.write_text("$at/tls.crt", first.0)?
+        std.sys.write_text("$at/tls.key", first.2)?
+        let h = Hooks { port: 19_443, certificates: at.clone() }
+        let end: Result<(), kube.Error> = .Ok(())
+        scope {
+            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(h, 300) }
+            story.push(answers("$at/ca1"))
+            story.push(ask_over_tls("$at/ca2") == 200)
+            // Half replaced, it carries on with what it has.
+            std.sys.write_text("$at/tls.crt", second.0) ?? ()
+            std.sys.Clock.sleep(std.time.millis(900))
+            story.push(ask_over_tls("$at/ca1") == 200)
+            std.sys.write_text("$at/tls.key", second.2) ?? ()
+            story.push(answers("$at/ca2"))
+            story.push(ask_over_tls("$at/ca1") == 200)
+            std.tasks.Task.cancel(move serving)
+        }
+        // Without files, or with the wrong ones, it says so.
+        let missing: Result<(), kube.Error> = try answer_hooks(Hooks { certificates: "/nowhere" })
+        story.push(missing is .Err(.Invalid { .. }))
+    }
+    assert story == [true, false, true, true, false, true]
+}

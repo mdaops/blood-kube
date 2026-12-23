@@ -10,7 +10,13 @@ namespace kube.runtime
 /// With a `port`, answers `/healthz`, `/readyz` and `/metrics` there, whether or not this copy leads.
 /// Anyone who can reach the port can read them.
 pub fn serve(e: Election, port: Option<u16>, work: || -> Result<(), kube.Error>)
-    needs { kube.Server, Metrics, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
+    needs { kube.Server, Metrics, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
+    provide { Admission.None } { serve_hooked(e, port, .None, work)? }
+}
+
+/// The same, and answers admission webhooks too, whether or not this copy leads.
+pub fn serve_hooked(e: Election, port: Option<u16>, hooks: Option<Hooks>, work: || -> Result<(), kube.Error>)
+    needs { kube.Server, Metrics, Admission, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
     // Opening a watcher stops the signals from killing this thread and the ones it starts, so do it
     // before starting any. A task can't share it, so the one that waits opens its own.
     let guard = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
@@ -32,12 +38,22 @@ pub fn serve(e: Election, port: Option<u16>, work: || -> Result<(), kube.Error>)
                 if port is .Some(p) {
                     let answered: Result<(), kube.Error> = try answer(p)
                     if answered is .Err(err) {
-                        let _ = deaf.send(err.clone())
+                        let _ = deaf.try_send(err.clone())
+                        all.cancel()
+                    }
+                }
+            }
+            let hooked = fork {
+                if hooks is .Some(h) {
+                    let answered: Result<(), kube.Error> = try answer_hooks(h)
+                    if answered is .Err(err) {
+                        let _ = deaf.try_send(err.clone())
                         all.cancel()
                     }
                 }
             }
             end = try elected(e, work)
+            std.tasks.Task.cancel(move hooked)
             std.tasks.Task.cancel(move answerer)
             std.tasks.Task.cancel(move waiter)
         }

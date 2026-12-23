@@ -1,0 +1,32 @@
+/// What a `Site` must be, beyond what its schema can say.
+namespace demo.operator
+
+/// `/lowercase` changes a site's host to lowercase, and `/unique` refuses a host that another site in the
+/// namespace has.
+pub layer Rules: kube.runtime.Admission needs { kube.Server } {
+    fn decide(ask: kube.runtime.Ask) -> kube.runtime.Decision {
+        try {
+            if ask.object.is_none() { return .Allow }
+            let site: demo.Site = ask.read<demo.Site>()?
+            if ask.hook == "lowercase" {
+                site.spec.host = std.text.ascii_lower_str(site.spec.host)
+                return ask.change(site)?
+            }
+            unique(site, ask)?
+        } catch {
+            // Better to refuse than to let through what we couldn't check.
+            e => .Deny("can't check this site: ${e.describe()}")
+        }
+    }
+}
+
+/// Two sites saved at the same moment can both pass, as with any check like this.
+priv fn unique(site: demo.Site, ask: kube.runtime.Ask) -> kube.runtime.Decision needs { kube.Server } fails { kube.Error } {
+    let sites: kube.Api<demo.Site> = kube.Api.namespaced(ask.ns)
+    for other in sites.list_all(std.Default.default())?.items {
+        if other.metadata.name != ask.name && other.spec.host == site.spec.host {
+            return .Deny("the site ${other.metadata.name} already answers to ${site.spec.host}")
+        }
+    }
+    .Allow
+}

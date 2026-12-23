@@ -1,0 +1,191 @@
+/// Admission webhooks: Kubernetes asks before it saves an object, and the answer can refuse it or
+/// change it.
+///
+/// Prefer limits in the CRD (`@kube.Schema`) where they will do: those work even when this program
+/// is down.
+namespace kube.runtime
+
+/// Your rules. Write a layer for it, and hand it to `serve_hooked`.
+///
+/// Kubernetes asks every copy of the program, not only the leader. Each copy answers one question at a
+/// time, and Kubernetes gives up after 10 seconds or less, so be quick. The answer mustn't change
+/// anything else: the object may still be refused by someone after you.
+pub shareable service Admission {
+    fn decide(ask: Ask) -> Decision;
+}
+
+/// Allows everything.
+pub layer Admission.None: Admission { fn decide(_ask: Ask) -> Decision { .Allow } }
+
+@derive(Copy, Eq)
+pub enum Operation { Create, Update, Delete, Connect }
+
+pub struct Ask {
+    /// The last part of the URL in the webhook's configuration, such as `sites` for `/sites`. Lets one
+    /// program answer several.
+    pub hook: str,
+    pub operation: Operation,
+    pub kind: str,
+    /// Empty for a cluster-scoped type.
+    pub ns: str,
+    /// Empty when Kubernetes is still to make one up from `generateName`.
+    pub name: str,
+    /// As it would be saved. `.None` for a delete.
+    pub object: Option<kube.Dynamic>,
+    /// As it is now, for an update or a delete.
+    pub old: Option<kube.Dynamic>,
+    /// Who is asking, such as `system:serviceaccount:default:builder`.
+    pub user: str,
+    pub groups: Vec<str>,
+    /// Nothing will be saved, whatever the answer.
+    pub dry_run: bool,
+}
+
+pub enum Decision {
+    Allow,
+    /// Allow it, and have `kubectl` show these.
+    Warn { warnings: Vec<str> },
+    /// Refuse it, and say why. The person sees this.
+    Deny { why: str },
+    /// Save this instead. Only a MutatingWebhookConfiguration may. Make it with `Ask.change`.
+    Change { object: kube.Dynamic },
+}
+
+/// The object as a type you name, or a failure if there's none.
+pub fn Ask.read<T: std.Json>(ask: Ask) -> T fails { kube.Error } {
+    let .Some(x) = ask.object else { fail .Invalid { detail: "a delete has no new object" } }
+    x.read<T>()?
+}
+
+/// Saves `after` instead of the object asked about. Only what differs from `Ask.read` changes, so
+/// fields that `T` doesn't know about stay as they are.
+pub fn Ask.change<T: std.Json>(ask: Ask, after: T) -> Decision fails { kube.Error } {
+    let .Some(x) = ask.object else { fail .Invalid { detail: "a delete has nothing to change" } }
+    .Change(kube.Dynamic { json: kube.changed_like(x.json, std.json.encode(x.read<T>()?), std.json.encode(after))? })
+}
+
+/// Where to answer, and with which certificate.
+pub struct Hooks {
+    pub port: u16 = 9443,
+    /// A folder with `tls.crt` and `tls.key`, as in a Secret from cert-manager. They're read again when
+    /// they change.
+    pub certificates: str = "/tls",
+}
+
+@derive(std.Json)
+priv struct Review { request: ReviewRequest }
+
+@derive(std.Json)
+priv struct ReviewRequest {
+    uid: str,
+    kind: ReviewKind,
+    name: str = "",
+    @std.Json(rename: "namespace") ns: str = "",
+    operation: str,
+    @std.Json(rename: "userInfo") user: ReviewUser = ReviewUser {},
+    @std.Json(raw: true) object: str = "null",
+    @std.Json(raw: true, rename: "oldObject") old: str = "null",
+    @std.Json(rename: "dryRun") dry_run: bool = false,
+}
+
+@derive(std.Json)
+priv struct ReviewKind { kind: str = "" }
+
+@derive(std.Json)
+priv struct ReviewUser { username: str = "", groups: Vec<str> = [] }
+
+priv fn some_object(json: str) -> Option<kube.Dynamic> { if json.trim() == "null" { .None } else { .Some(kube.Dynamic { json: json.clone() }) } }
+
+/// Answers one AdmissionReview. `.None` if the body isn't one.
+priv fn review(hook: str, body: str) -> Option<str> needs { Admission } {
+    let r: Review = try { kube.Dynamic { json: body.clone() }.read<Review>()? } catch { _ => return .None }
+    let q = r.request
+    let operation: Operation = match q.operation { "CREATE" => .Create, "UPDATE" => .Update, "DELETE" => .Delete, "CONNECT" => .Connect, _ => return .None }
+    let ask = Ask {
+        hook: hook.clone(), operation, kind: q.kind.kind.clone(), ns: q.ns.clone(), name: q.name.clone(), object: some_object(q.object), old: some_object(q.old),
+        user: q.user.username.clone(), groups: q.user.groups.clone(), dry_run: q.dry_run,
+    }
+    let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":${std.json.encode(q.uid)}"
+    .Some(match Admission.decide(ask) {
+        .Allow => "$start,\"allowed\":true}}",
+        .Warn { warnings } => "$start,\"allowed\":true,\"warnings\":${std.json.encode(warnings)}}}",
+        .Deny { why } => "$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":${std.json.encode(why)}}}}",
+        .Change { object } => {
+            let patch = kube.json_patch(q.object, object.json)
+            if patch == "[]" { "$start,\"allowed\":true}}" } else {
+                "$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"${std.enc.base64_str(patch, .Standard)}\"}}"
+            }
+        },
+    })
+}
+
+priv layer HookPages: http.App needs { Admission } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/{hook}", 0)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(r) { return r }
+        let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        match review(req.param(0) ?? "", body) {
+            .Some(text) => http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text) },
+            .None => http.Response.status(400),
+        }
+    }
+}
+
+/// Stops the server when we're cancelled, or when the certificate has been renewed.
+priv layer HookTicker(folder: str, serving: str, every_ms: u64): http.Ticker needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    let looked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        if cancelled() { return .Stop }
+        // Reading files at every tick would be wasteful.
+        if now_ms < looked.load(.Acquire) + every_ms { return .Continue }
+        looked.store(now_ms, .Release)
+        let now = read_pair(folder) ?? (serving.clone(), "")
+        if now.0 != serving && is_pair(now) { .Stop } else { .Continue }
+    }
+}
+
+priv fn read_pair(folder: str) -> (str, str) needs { std.sys.Fs } fails { kube.Error } {
+    try { (std.sys.Fs.read_text("$folder/tls.crt")?, std.sys.Fs.read_text("$folder/tls.key")?) } catch {
+        _ => fail kube.Error.Invalid { detail: "can't read tls.crt and tls.key in $folder" },
+    }
+}
+
+/// Whether the two belong together. While they're being replaced they may not.
+priv fn is_pair(pair: (str, str)) -> bool { try { server_with(pair)?.close(); true } catch { _ => false } }
+
+priv fn server_with(pair: (str, str)) -> tls.TlsServer fails { kube.Error } {
+    try {
+        let id = tls.ServerIdentity.from_pem(pair.0, pair.1, [])?
+        // Kubernetes may ask for any of the Service's names.
+        tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+    } catch { _ => fail kube.Error.Invalid { detail: "tls.crt and tls.key aren't a certificate and its key" } }
+}
+
+pub bundle Hooked = { Admission, std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log }
+
+/// Answers Kubernetes' questions until cancelled. `serve_hooked` does this for you.
+pub fn answer_hooks(h: Hooks) needs { Hooked } fails { kube.Error } { answer_hooks_until_renewed(h, 10_000)? }
+
+/// Looks for a new certificate every `every_ms`.
+priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64) needs { Hooked } fails { kube.Error } {
+    while !cancelled() {
+        let pair = read_pair(h.certificates)?
+        let side = server_with(pair)?
+        let bound: (http.BoundServer, http.ServerHandle) = try {
+            // Reviews carry the object twice, and one can be a megabyte and a half.
+            http.BoundServer.bind(http.ServerConfig { addr: http.ANY_ADDR, port: h.port, config: http.Config { max_body: 8_388_608 }, tick_ms: .Some(250), drain_ms: 5_000 })?
+        } catch {
+            _ => {
+                side.close()
+                fail kube.Error.Invalid { detail: "can't answer webhooks on port ${h.port}: is something else using it?" }
+            },
+        }
+        let (server, handle) = move bound
+        http.ServerHandle.release(move handle)
+        try {
+            provide { HookPages, HookTicker(h.certificates, pair.0, every_ms), http.Exchange.FromApp, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_tls(move side)? }
+        } catch { _ => fail kube.Error.Invalid { detail: "the webhook server on port ${h.port} failed" } }
+        if !cancelled() { std.Log.info("the webhooks' certificate has changed") }
+    }
+}
