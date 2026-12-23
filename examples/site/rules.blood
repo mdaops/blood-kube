@@ -18,6 +18,7 @@ pub layer Rules: kube.runtime.Admission needs { kube.Server } {
             e => .Deny("can't check this site: ${e.describe()}")
         }
     }
+    fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } { demo.old.convert(object, to)? }
 }
 
 /// Two sites saved at the same moment can both pass, as with any check like this.

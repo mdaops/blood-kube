@@ -5,6 +5,17 @@ test "site-crd.json is up to date, and fits the type" {
     provide { std.sys.Host } {
         // If this fails, write it again: see site.blood.
         assert std.sys.Fs.read_text("examples/site/site-crd.json")?.trim() == site_crd().trim()
+        assert std.sys.Fs.read_text("examples/site/deploy/site-crd-versions.json")?.trim() == demo.old.both_crd()?.trim()
     }
     kube.schema_fits(Site { metadata: kube.ObjectMeta.named("a"), spec: SiteSpec { host: "a" }, status: .Some(SiteStatus { ready: true }) })?
+}
+
+test "a site survives going to the old version and back" {
+    let m = kube.ObjectMeta.named("a")
+    m.labels.insert("k", "v")
+    let site = Site { metadata: m, spec: SiteSpec { host: "a.b", replicas: 4 }, status: .Some(SiteStatus { ready: true }) }
+    let start = kube.Dynamic { json: std.json.encode(site).replace("{\"metadata\"", "{\"apiVersion\":\"example.com/v1\",\"kind\":\"Site\",\"metadata\"") }
+    let old = demo.old.convert(start, "example.com/v1alpha1")?
+    assert old.api_version() == "example.com/v1alpha1" && old.read<demo.old.Site>()?.spec.domain == "a.b"
+    assert demo.old.convert(old, "example.com/v1")?.read<Site>()? == site
 }

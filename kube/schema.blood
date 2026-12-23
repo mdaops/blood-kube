@@ -153,26 +153,99 @@ pub struct CrdOptions {
     pub columns: Vec<(str, str, str)> = [],
 }
 
+/// One version of a type in its CRD. Make it with `crd_version`.
+pub struct CrdVersion {
+    pub resource: ResourceType,
+    pub schema: str,
+    pub columns: Vec<(str, str, str)> = [],
+    /// Whether the API server offers it. Stop once nobody uses it.
+    pub served: bool = true,
+    /// Objects are saved as this version, whichever one they came as. Exactly one is.
+    pub stored: bool = false,
+}
+
+/// Where Kubernetes sends objects to be converted: the Service in front of `serve_hooked`.
+pub struct Converter {
+    pub ns: str,
+    pub service: str,
+    pub path: str = "/convert",
+    /// Who signed the Service's certificate, as PEM. Empty if something else fills it in, such as
+    /// cert-manager.
+    pub authority: str = "",
+}
+
+pub fn crd_version<K: Resource + Schema>(stored: bool) -> CrdVersion {
+    CrdVersion { resource: Resource.resource_type<K>(), schema: Schema.schema<K>(), stored }
+}
+
 /// The CustomResourceDefinition for `K`, as JSON, which `kubectl apply -f` takes like YAML. A field
 /// called `status` gets a subresource of its own, as it should.
 pub fn crd<K: Resource + Schema>(options: CrdOptions) -> str {
-    let r: ResourceType = Resource.resource_type<K>()
-    let schema = Schema.schema<K>()
-    let parsed = std.json.decode<std.json.Value>(schema) ?? std.json.Value.Null
-    let has_status = at(parsed, "properties", "status").is_some()
-    let columns: Vec<str> = []
-    for c in options.columns { columns.push("{\"name\":${std.json.encode(c.0)},\"type\":${std.json.encode(c.1)},\"jsonPath\":${std.json.encode(c.2)}}") }
-    // Columns of our own replace the age that Kubernetes would add.
-    if !columns.is_empty() { columns.push("{\"name\":\"Age\",\"type\":\"date\",\"jsonPath\":\".metadata.creationTimestamp\"}") }
-    let short = if options.short_names.is_empty() { "" } else { ",\"shortNames\":${std.json.encode(options.short_names)}" }
+    let v: CrdVersion = crd_version<K>(true)
+    v.columns = options.columns.clone()
+    write_crd([v], options.short_names, .None)
+}
+
+/// The same for a type with several versions, newest first. `converter` is needed unless they differ
+/// in nothing but their name.
+pub fn crd_with(versions: Vec<CrdVersion>, short_names: Vec<str>, converter: Option<Converter>) -> str fails { Error } {
+    if versions.filter({ v => v.stored }).len() != 1 { fail .Invalid { detail: "exactly one version has to be the stored one" } }
+    for i in 0..versions.len() {
+        let (a, b) = (versions[i].resource.clone(), versions[0].resource.clone())
+        if a.group != b.group || a.kind != b.kind || a.plural != b.plural || a.scope != b.scope {
+            fail .Invalid { detail: "${a.version} and ${b.version} aren't versions of the same type: only `version` may differ" }
+        }
+        for j in 0..i { if versions[j].resource.version == a.version { fail .Invalid { detail: "${a.version} is there twice" } } }
+    }
+    write_crd(versions, short_names, converter)
+}
+
+priv fn write_crd(versions: Vec<CrdVersion>, short_names: Vec<str>, converter: Option<Converter>) -> str {
+    let r = versions[0].resource.clone()
+    let short = if short_names.is_empty() { "" } else { ",\"shortNames\":${std.json.encode(short_names)}" }
     let text = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":\"${r.plural}.${r.group}\"}"
     text.push(",\"spec\":{\"group\":\"${r.group}\",\"scope\":\"${if r.scope == .Cluster { "Cluster" } else { "Namespaced" }}\"")
     text.push(",\"names\":{\"kind\":\"${r.kind}\",\"plural\":\"${r.plural}\",\"singular\":\"${std.text.ascii_lower_str(r.kind)}\"$short}")
-    text.push(",\"versions\":[{\"name\":\"${r.version}\",\"served\":true,\"storage\":true")
-    if has_status { text.push(",\"subresources\":{\"status\":{}}") }
-    if !columns.is_empty() { text.push(",\"additionalPrinterColumns\":[${std.text.join(columns, ",")}]") }
-    text.push(",\"schema\":{\"openAPIV3Schema\":$schema}}]}}")
+    if converter is .Some(c) {
+        let ca = if c.authority.is_empty() { "" } else { ",\"caBundle\":\"${std.enc.base64_str(c.authority, .Standard)}\"" }
+        let service = "{\"namespace\":${std.json.encode(c.ns)},\"name\":${std.json.encode(c.service)},\"path\":${std.json.encode(c.path)}}"
+        text.push(",\"conversion\":{\"strategy\":\"Webhook\",\"webhook\":{\"conversionReviewVersions\":[\"v1\"],\"clientConfig\":{\"service\":$service$ca}}}")
+    }
+    let all: Vec<str> = []
+    for v in versions { all.push(write_version(v)) }
+    text.push(",\"versions\":[${std.text.join(all, ",")}]}}")
     std.json.format_pretty(text) ?? text
+}
+
+priv fn write_version(v: CrdVersion) -> str {
+    let parsed = std.json.decode<std.json.Value>(v.schema) ?? std.json.Value.Null
+    let columns: Vec<str> = []
+    for c in v.columns { columns.push("{\"name\":${std.json.encode(c.0)},\"type\":${std.json.encode(c.1)},\"jsonPath\":${std.json.encode(c.2)}}") }
+    // Columns of our own replace the age that Kubernetes would add.
+    if !columns.is_empty() { columns.push("{\"name\":\"Age\",\"type\":\"date\",\"jsonPath\":\".metadata.creationTimestamp\"}") }
+    let text = "{\"name\":\"${v.resource.version}\",\"served\":${v.served},\"storage\":${v.stored}"
+    if at(parsed, "properties", "status").is_some() { text.push(",\"subresources\":{\"status\":{}}") }
+    if !columns.is_empty() { text.push(",\"additionalPrinterColumns\":[${std.text.join(columns, ",")}]") }
+    "$text,\"schema\":{\"openAPIV3Schema\":${v.schema}}}"
+}
+
+/// An object of one version as another, for `Admission.convert`. `turn` needs to deal with everything but
+/// the metadata, which stays as it is, except for labels and annotations that `turn` changes.
+///
+/// Converting there and back must give the same object. If one version can't hold something, keep it in
+/// an annotation.
+pub fn converted<A: Object + std.Json, B: Object + Resource + std.Json>(object: Dynamic, turn: |A| -> B) -> Dynamic fails { Error } {
+    let a: A = object.read<A>()?
+    let b = turn(a)
+    let body = decode<std.json.Value>(to_body(b, Resource.resource_type<B>())?)?
+    let whole = field_of(object.value()?, "metadata") ?? empty_object()
+    let kept = whole.clone()
+    for key in ["labels", "annotations"] {
+        // `turn` may start from empty metadata, which mustn't look like taking everything away.
+        let new = at(body, "metadata", key) ?? empty_object()
+        if new.len() > 0 { kept = with(kept, key, merged(field_of(whole, key) ?? empty_object(), new)) }
+    }
+    Dynamic { json: with(body, "metadata", kept).encode() }
 }
 
 /// Fails if an object has a field, by its name in JSON, that its schema doesn't. The server would

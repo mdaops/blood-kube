@@ -123,8 +123,7 @@ Each package's README lists its own limits.
 
 What operators need comes first.
 
-1. CRDs with several versions, and conversion between them.
-2. Leader election proved with Blood's `verify` model checker.
+1. Leader election proved with Blood's `verify` model checker.
 
 Not planned: `exec` and port-forward, which are for tools like `kubectl` more than for operators. Proxies and
 impersonation can come when someone needs them.

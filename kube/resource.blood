@@ -52,6 +52,9 @@ pub fn Dynamic.value(d: Dynamic) -> std.json.Value fails { Error } {
     decode<std.json.Value>(d.json)?
 }
 
+/// Such as `v1` or `apps/v1`. Empty if it doesn't say.
+pub fn Dynamic.api_version(d: Dynamic) -> str { (std.json.decode<TypeMeta>(d.json) ?? TypeMeta {}).api_version.clone() }
+
 /// The object as a type you name.
 pub fn Dynamic.read<T: std.Json>(d: Dynamic) -> T fails { Error } { decode<T>(d.json)? }
 

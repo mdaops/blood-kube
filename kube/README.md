@@ -55,7 +55,24 @@ pub struct SiteSpec {
 - A field renamed for JSON needs `@kube.Schema(rename: "podIP")` as well as `@std.Json(rename: "podIP")`, because one
   derive can't see the other's settings. `kube.schema_fits(example)` in a test catches a mismatch.
 - Types that `kube-gen` wrote don't have a schema yet. Use `kube.Json` for a field that holds one.
-- There is one version per CRD, and no conversion between versions.
+
+### Several versions
+
+When a type has to change but people still use the old one, describe both, and store one of them:
+
+```rust
+let versions = [kube.crd_version<Site>(true), kube.crd_version<old.Site>(false)]
+kube.crd_with(versions, [], .Some(kube.Converter { ns: "default", service: "site-operator" }))?
+```
+
+Kubernetes then asks your program to convert, through `convert` in the same layer as your
+[admission webhooks](runtime/#admission-webhooks). `kube.converted` does the parts that are always the same.
+[`examples/site/old.blood`](../examples/site/old.blood) is a whole example.
+
+- While your program is down, nobody can use a version other than the stored one, not even to read it.
+- Converting there and back must lose nothing. If one version can't hold something, keep it in an annotation.
+- Changing which version is stored doesn't rewrite objects saved before. Save each one again before you remove the old
+  version.
 
 ## Connecting
 
