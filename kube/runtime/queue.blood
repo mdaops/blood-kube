@@ -1,0 +1,79 @@
+/// The keys waiting for work. Pure: the caller says what time it is.
+///
+/// A key is in the queue at most once, however many events name it, and one that keeps failing
+/// waits longer each time.
+namespace kube.runtime
+
+pub struct Queue {
+    priv ready: Vec<str>,
+    /// When each delayed key is due, in nanoseconds.
+    priv later: Map<str, u64>,
+    priv failures: Map<str, u64>,
+}
+
+pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new() } }
+
+/// Work on `key` as soon as possible. Something changed, so any wait is over.
+pub fn Queue.add(mut q: Queue, key: str) {
+    let _ = q.later.remove(key)
+    if !q.ready.contains(key) { q.ready.push(key.clone()) }
+}
+
+/// Work on `key` at `due`, or sooner if it's already going to be.
+pub fn Queue.add_at(mut q: Queue, key: str, due: u64) {
+    if q.ready.contains(key) { return }
+    let at = q.later.lookup(key) ?? std.u64.MAX
+    if due < at { q.later.insert(key.clone(), due) }
+}
+
+/// The next key due by `now`.
+pub fn Queue.take(mut q: Queue, now: u64) -> Option<str> {
+    let due: Vec<str> = []
+    for key in q.later.keys_view() { if (q.later.lookup(key) ?? 0) <= now { due.push(key.clone()) } }
+    for key in due { q.add(key) }
+    if q.ready.is_empty() { return .None }
+    let first = q.ready[0].clone()
+    q.ready = q.ready.slice(1, q.ready.len())
+    .Some(first)
+}
+
+/// When to look again if nothing arrives. `.None` when nothing is waiting.
+pub fn Queue.next_due(q: Queue) -> Option<u64> {
+    if !q.ready.is_empty() { return .Some(0) }
+    let soonest: Option<u64> = .None
+    for key in q.later.keys_view() {
+        let at = q.later.lookup(key) ?? 0
+        if at < (soonest ?? std.u64.MAX) { soonest = .Some(at) }
+    }
+    soonest
+}
+
+/// Counts a failure of `key` and returns how many there have been in a row.
+pub fn Queue.failed(mut q: Queue, key: str) -> u64 {
+    let n = (q.failures.lookup(key) ?? 0) + 1
+    q.failures.insert(key.clone(), n)
+    n
+}
+
+/// `key` worked, so its next failure starts from a short wait again.
+pub fn Queue.succeeded(mut q: Queue, key: str) { let _ = q.failures.remove(key) }
+
+pub fn Queue.is_empty(q: Queue) -> bool { q.ready.is_empty() && q.later.is_empty() }
+
+/// 200 ms after the first failure, doubling up to `max_ms`.
+pub fn backoff_ms(failures: u64, max_ms: u64) -> u64 {
+    let ms: u64 = 200
+    for _ in 1..std.num.min<u64>(std.num.max<u64>(failures, 1), 32) { ms *= 2 }
+    std.num.min<u64>(ms, max_ms)
+}
+
+/// `ms` plus up to a fifth, so many programs that failed together don't all retry together.
+priv fn jittered(ms: u64) -> std.time.Duration needs { std.sys.Random } {
+    let roll: Vec<u8> = std.sys.Random.bytes(1) ?? [128u8]
+    std.time.millis((ms + ms / 5 * roll[0].to_u64() / 255).to_i64())
+}
+
+/// `std.tasks.scope_cancelled`, which can't run in the test VM.
+priv fn cancelled() -> bool needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(0))?; false } catch { std.tasks.Cancelled { .. } => true }
+}

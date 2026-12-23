@@ -1,0 +1,55 @@
+namespace demo
+
+/// What Kubernetes 1.38 printed for this scenario.
+priv fn real_cluster() -> Vec<str> {
+    [
+        "create demo-a: k=1",
+        "create again: already exists",
+        "patch demo-a: k=1 theirs=x",
+        "replace a stale copy: conflict",
+        "replace demo-a: k=3 theirs=x",
+        "apply demo-b: extra=y k=1",
+        "apply without extra demo-b: k=2",
+        "same apply again changes nothing",
+        "rival apply: conflict",
+        "forced demo-b: k=9",
+        "apply after losing the field: conflict",
+        "first page 3, more: true, all 7",
+        "by name 1",
+        "site demo-site a.example x1 generation 1 no status",
+        "status demo-site a.example x1 generation 1 ready",
+        "spec demo-site a.example x3 generation 2 ready",
+        "status patch demo-site a.example x3 generation 2 not ready",
+        "deleted demo-site a.example x3 generation 3 not ready deleting",
+        "finalized: gone",
+        "dynamic demo-loose, kept its spec: true",
+        "delete again: not found",
+        "+ demo-a: k=1",
+        "~ demo-a: k=1 theirs=x",
+        "~ demo-a: k=3 theirs=x",
+        "+ demo-b: extra=y k=1",
+        "~ demo-b: k=2",
+        "~ demo-b: k=9",
+        "+ demo-page-0: k=p",
+        "+ demo-page-1: k=p",
+        "+ demo-page-2: k=p",
+        "+ demo-page-3: k=p",
+        "+ demo-page-4: k=p",
+        "- demo-a: k=3 theirs=x",
+        "- demo-b: k=9",
+        "- demo-page-0: k=p",
+        "- demo-page-1: k=p",
+        "- demo-page-2: k=p",
+        "- demo-page-3: k=p",
+        "- demo-page-4: k=p",
+    ]
+}
+
+test "the in-memory server behaves like a real cluster" {
+    provide { kube.Server.Memory } {
+        let got = everything("default")?
+        let want = real_cluster()
+        assert got.len() == want.len()
+        for i in 0..want.len() { assert got[i] == want[i] }
+    }
+}

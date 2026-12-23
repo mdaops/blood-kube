@@ -1,0 +1,35 @@
+/// Cleaning up things outside the cluster before an object goes.
+namespace kube.runtime
+
+/// Runs `apply` while `object` is wanted, and `cleanup` once it's being deleted.
+///
+/// The finalizer `name` (such as `example.com/dns`) goes on before `apply` first runs and comes
+/// off only after `cleanup` works, so nothing is left behind. Both can run more than once.
+pub fn finalized<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, object: K, name: str, apply: |K| -> Result<Action, kube.Error>, cleanup: |K| -> Result<(), kube.Error>) -> Action
+    needs { kube.Server } fails { kube.Error } {
+    let meta = object.metadata()
+    let held = meta.finalizers.contains(name)
+    if meta.is_deleting() {
+        if held {
+            if cleanup(object) is .Err(e) { fail e.clone() }
+            let rest = meta.finalizers.filter { f => f != name }
+            try { let _ = set_finalizers(api, meta, rest)? } catch { e => if !e.is_not_found() { fail e } }
+        }
+        return .Done
+    }
+    if held { return done(apply(object))? }
+    let more = meta.finalizers.clone()
+    more.push(name.clone())
+    done(apply(set_finalizers(api, meta, more)?))?
+}
+
+priv fn done(r: Result<Action, kube.Error>) -> Action fails { kube.Error } {
+    match r { .Ok(a) => a.clone(), .Err(e) => fail e.clone() }
+}
+
+/// Fails with a conflict if the object changed since `meta`, rather than drop someone else's.
+priv fn set_finalizers<K: kube.Object + std.Json>(api: kube.Api<K>, meta: kube.ObjectMeta, finalizers: Vec<str>) -> K
+    needs { kube.Server } fails { kube.Error } {
+    let json = "{\"metadata\":{\"resourceVersion\":${std.json.encode(meta.resource_version)},\"finalizers\":${std.json.encode(finalizers)}}}"
+    api.patch(meta.name, .Merge(json))?
+}

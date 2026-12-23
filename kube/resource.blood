@@ -1,0 +1,79 @@
+/// What makes a type a Kubernetes resource.
+namespace kube
+
+@derive(Copy, Eq)
+pub enum Scope { Namespaced, Cluster }
+
+/// Go's GroupVersionKind and GroupVersionResource in one: enough to name a type and find its URL.
+@derive(Eq)
+pub struct ResourceType {
+    /// Empty for the core group.
+    pub group: str,
+    pub version: str,
+    pub kind: str,
+    /// The lowercase name in URLs, such as `configmaps`.
+    pub plural: str,
+    pub scope: Scope,
+}
+
+/// `v1` or `apps/v1`.
+pub fn ResourceType.api_version(r: ResourceType) -> str {
+    if r.group.is_empty() { r.version.clone() } else { "${r.group}/${r.version}" }
+}
+
+/// Anything with object metadata.
+pub trait Object {
+    fn metadata(x: Self) -> ObjectMeta;
+}
+
+/// An object type whose place in the API is known when the program is built.
+pub trait Resource {
+    fn resource_type() -> ResourceType;
+}
+
+/// Any object at all, kept as JSON, for types known only at run time.
+@std.Json(transparent)
+@derive(std.Json, Eq)
+pub struct Dynamic {
+    @std.Json(raw) pub json: str,
+}
+
+@derive(std.Json)
+priv struct OnlyMeta { metadata: ObjectMeta }
+
+impl Object for Dynamic {
+    fn metadata(x: Dynamic) -> ObjectMeta {
+        let only = std.json.decode<OnlyMeta>(x.json) ?? OnlyMeta { metadata: std.Default.default() }
+        only.metadata.clone()
+    }
+}
+
+pub fn Dynamic.value(d: Dynamic) -> std.json.Value fails { Error } {
+    decode<std.json.Value>(d.json)?
+}
+
+priv fn decode<T: std.Json>(text: str) -> T fails { Error } {
+    try { std.json.decode<T>(text)? } catch { bad => fail Error.Decode { detail: bad.format() } }
+}
+
+@derive(std.Json)
+priv struct TypeMeta {
+    @std.Json(rename: "apiVersion") api_version: str = "",
+    kind: str = "",
+}
+
+/// The object as JSON with `apiVersion` and `kind`, which typed objects leave out.
+priv fn to_body<K: std.Json>(x: K, r: ResourceType) -> str fails { Error } {
+    let json = std.json.encode<K>(x)
+    if !json.starts_with("{") { fail .Invalid { detail: "a ${r.kind} must be a JSON object" } }
+    let tm: TypeMeta = decode<TypeMeta>(json)?
+    if tm.kind.is_empty() && tm.api_version.is_empty() {
+        let rest = json[1..json.len()].trim()
+        let comma = if rest.starts_with("}") { "" } else { "," }
+        return "{\"apiVersion\":\"${r.api_version()}\",\"kind\":\"${r.kind}\"$comma$rest"
+    }
+    if tm.kind != r.kind || tm.api_version != r.api_version() {
+        fail .Invalid { detail: "expected ${r.api_version()} ${r.kind}, got ${tm.api_version} ${tm.kind}" }
+    }
+    json
+}

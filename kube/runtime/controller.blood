@@ -1,0 +1,214 @@
+/// The loop every operator is built on: something changed, so make the world match again.
+namespace kube.runtime
+
+pub enum Action {
+    /// Nothing more to do until something changes.
+    Done,
+    /// Look again after this long, even if nothing changes.
+    RequeueAfter { delay: std.time.Duration },
+}
+
+pub struct Controller<K> {
+    pub api: kube.Api<K>,
+    pub selector: Selector = Selector {},
+    /// Types this controller creates. A change to one that names a `K` as its controlling owner
+    /// brings that `K` back.
+    pub owns: Vec<kube.ResourceType> = [],
+    /// The longest wait between retries of an object that keeps failing.
+    pub max_backoff_ms: u64 = 300_000,
+}
+
+/// Calls `reconcile` for every `K` that exists, and again whenever it or something it owns
+/// changes. Runs until it's cancelled or can't go on.
+///
+/// Write the callback as `{ x => try reconcile(x) }`: a failure is logged and retried, waiting
+/// longer each time.
+///
+/// `reconcile` gets the object as last seen, which can be a moment out of date, and runs for one
+/// object at a time. It must be safe to repeat. An object that is gone isn't passed: use
+/// `finalized` to clean up things outside the cluster.
+pub fn run<K: kube.Object + kube.Resource + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |K| -> Result<Action, kube.Error>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let news: std.sync.Channel<News<K>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    // The watchers get tasks of their own. The work happens here, on the caller's.
+    let end: Result<(), kube.Error> = scope {
+        let primary = fork { follow_primary(c, news) }
+        let owned = fork { follow_owned(c, news) }
+        let end: Result<(), kube.Error> = try work(c, news, reconcile)
+        std.tasks.Task.cancel(move primary)
+        std.tasks.Task.cancel(move owned)
+        end
+    }
+    if end is .Err(e) { fail e.clone() }
+}
+
+/// What the watching tasks tell the working one. Only the worker keeps objects, so nothing is
+/// shared and nothing needs a lock.
+priv enum News<K> {
+    /// Every object there is, by key.
+    All { objects: Map<str, K> },
+    Put { key: str, object: K },
+    Gone { key: str },
+    /// Something it owns changed.
+    Touched { key: str },
+    /// A watcher can't go on.
+    Failed { error: kube.Error },
+}
+
+priv fn key_of(ns: str, name: str) -> str { "$ns/$name" }
+
+priv fn follow_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
+    let end: Result<(), kube.Error> = try follow<K>(c.api, c.selector) { seen => let _ = news.send(news_of(seen)) }
+    if end is .Err(e) { let _ = news.send(.Failed(e.clone())) }
+}
+
+priv fn news_of<K: kube.Object + std.Clone>(seen: Seen<K>) -> News<K> {
+    match seen {
+        .Listed { objects } => {
+            let all: Map<str, K> = Map.new()
+            for x in objects { all.insert(name_of(x.metadata()), x.clone()) }
+            .All(move all)
+        },
+        .Changed { object } => .Put { key: name_of(object.metadata()), object: object.clone() },
+        .Gone { object } => .Gone(name_of(object.metadata())),
+    }
+}
+
+priv fn name_of(m: kube.ObjectMeta) -> str { key_of(m.ns, m.name) }
+
+/// The key of the `kind` that controls an object, if one does.
+priv fn controller_of(m: kube.ObjectMeta, kind: kube.ResourceType) -> Option<str> {
+    for o in m.owner_references {
+        // The version can differ, because one type can be served as several.
+        let group = if o.api_version.contains("/") { o.api_version.split("/")[0].clone() } else { "" }
+        if (o.controller ?? false) && o.kind == kind.kind && group == kind.group {
+            return .Some(key_of(if kind.scope == .Cluster { "" } else { m.ns }, o.name))
+        }
+    }
+    .None
+}
+
+priv fn follow_owned<K: std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
+    let n = c.owns.len()
+    if n == 0 {
+        // Nothing to watch, so just wait to be cancelled.
+        loop { try { std.tasks.sleep(std.time.seconds(3_600))? } catch { std.tasks.Cancelled { .. } => return } }
+    }
+    let ended = std.tasks.all_n<(), kube.Error>(n, n) { i => try follow_one_owned(c.api, c.owns[i], news) }
+    if ended is .Err(e) { let _ = news.send(.Failed(e.clone())) }
+}
+
+priv fn follow_one_owned<K: std.Portable>(primary: kube.Api<K>, owned: kube.ResourceType, news: std.sync.Channel<News<K>>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
+    let ns = if owned.scope == .Cluster { Option<str>.None } else { primary.ns.clone() }
+    // Which `K` each object belongs to, to notice one deleted while we weren't watching.
+    let owners: Map<str, str> = Map.new()
+    follow<kube.Dynamic>(kube.Api.dynamic(owned, ns), Selector {}) { seen =>
+        match seen {
+            .Listed { objects } => {
+                let fresh: Map<str, str> = Map.new()
+                for x in objects {
+                    let m = x.metadata()
+                    if controller_of(m, primary.resource) is .Some(owner) { fresh.insert(name_of(m), owner.clone()) }
+                }
+                for child in owners.keys() {
+                    if !fresh.contains(child) { let _ = news.send(.Touched(owners.get(child) ?? "")) }
+                }
+                for child in fresh.keys() { let _ = news.send(.Touched(fresh.get(child) ?? "")) }
+                owners = fresh
+            },
+            .Changed { object } => {
+                let m = object.metadata()
+                let child = name_of(m)
+                let now = controller_of(m, primary.resource)
+                // One that changed hands matters to both.
+                if owners.lookup(child) is .Some(old) { if now != .Some(old.clone()) { let _ = news.send(.Touched(old.clone())) } }
+                match now {
+                    .Some(owner) => {
+                        owners.insert(child, owner.clone())
+                        let _ = news.send(.Touched(owner.clone()))
+                    },
+                    .None => { let _ = owners.remove(child) },
+                }
+            },
+            .Gone { object } => {
+                let m = object.metadata()
+                let _ = owners.remove(name_of(m))
+                if controller_of(m, primary.resource) is .Some(owner) { let _ = news.send(.Touched(owner.clone())) }
+            },
+        }
+    }?
+}
+
+/// Takes in one piece of news, and queues what it affects.
+priv fn hear<K: std.Clone>(mut store: Map<str, K>, mut queue: Queue, item: News<K>) fails { kube.Error } {
+    match item {
+        .All { objects } => {
+            store = objects.clone()
+            for key in store.keys() { queue.add(key) }
+        },
+        .Put { key, object } => {
+            store.insert(key.clone(), object.clone())
+            queue.add(key)
+        },
+        .Gone { key } => {
+            let _ = store.remove(key)
+        },
+        .Touched { key } => queue.add(key),
+        .Failed { error } => fail error.clone(),
+    }
+}
+
+priv fn work<K: kube.Object + std.Clone + std.Portable>(c: Controller<K>, news: std.sync.Channel<News<K>>, reconcile: |K| -> Result<Action, kube.Error>)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let store: Map<str, K> = Map.new()
+    let queue = Queue.new()
+    while !cancelled() {
+        while news.try_recv() is .Ok(item) { hear(mut store, mut queue, item)? }
+        let now = std.sys.Clock.now()
+        if queue.take(now) is .Some(key) {
+            let .Some(x) = store.lookup(key) else {
+                // Deleted since it was queued.
+                queue.succeeded(key)
+                continue
+            }
+            settle(c, mut queue, key, reconcile(x))
+            continue
+        }
+        // Wake at least once a second to notice cancellation, which doesn't wake a channel.
+        let until = queue.next_due() ?? std.u64.MAX
+        let wait = std.num.clamp<u64>(until - std.num.min<u64>(until, now), 1, 1_000_000_000)
+        if news.recv_timeout(wait) is .Ok(item) { hear(mut store, mut queue, item)? }
+    }
+}
+
+/// Decides when to look at `key` again.
+priv fn settle<K>(c: Controller<K>, mut queue: Queue, key: str, result: Result<Action, kube.Error>)
+    needs { std.sys.Clock, std.sys.Random, std.Log } {
+    match result {
+        .Ok(action) => {
+            queue.succeeded(key)
+            if action is .RequeueAfter { delay } { queue.add_at(key, std.sys.Clock.now() + std.num.max<i64>(delay.ns, 0).to_u64()) }
+        },
+        .Err(e) => {
+            let n = queue.failed(key)
+            let wait = jittered(backoff_ms(n, c.max_backoff_ms))
+            std.Log.warn("${c.api.resource.kind} $key: ${e.describe()} (failure $n, next try in ${wait.ns / 1_000_000} ms)")
+            queue.add_at(key, std.sys.Clock.now() + wait.ns.to_u64())
+        },
+    }
+}
+
+/// The reference to put in an object that `owner` creates and controls. Deleting the owner then
+/// deletes the object.
+pub fn controlled_by<K: kube.Object + kube.Resource>(owner: K) -> kube.OwnerReference {
+    let m = owner.metadata()
+    let r: kube.ResourceType = kube.Resource.resource_type<K>()
+    kube.OwnerReference {
+        api_version: r.api_version(), kind: r.kind.clone(), name: m.name.clone(), uid: m.uid.clone(),
+        controller: .Some(true), block_owner_deletion: .Some(true),
+    }
+}

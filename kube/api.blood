@@ -1,0 +1,304 @@
+/// `kube.Api<K>`: every verb for one kind of object.
+namespace kube
+
+/// One resource type in one namespace, or in all of them. Holds no connection.
+pub struct Api<K> {
+    pub resource: ResourceType,
+    /// `.None` reaches every namespace, or a cluster-scoped type.
+    pub ns: Option<str>,
+}
+
+@derive(Eq, std.Default)
+pub struct ListOptions {
+    /// Such as `app=web,tier!=cache`.
+    pub label_selector: str,
+    /// Such as `metadata.name=web`.
+    pub field_selector: str,
+    /// The most items in one page. `.None` leaves it to the server.
+    pub limit: Option<u64>,
+    /// From the last page's `metadata.continue_token`.
+    pub continue_token: str,
+}
+
+pub struct WatchOptions {
+    pub label_selector: str = "",
+    pub field_selector: str = "",
+    /// Where to start: the version of the last list or event.
+    pub resource_version: str,
+    /// The server ends the watch after this long.
+    pub timeout_seconds: u64 = 290,
+}
+
+pub struct ApplyOptions {
+    /// The name this program owns fields under. Keep it the same from run to run.
+    pub field_manager: str,
+    /// Take over fields that someone else owns.
+    pub force: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum Propagation { Background, Foreground, Orphan }
+
+@derive(std.Default)
+pub struct DeleteOptions {
+    /// What happens to objects this one owns. `.None` uses the type's default.
+    pub propagation: Option<Propagation>,
+    /// Delete only if it is still this very object, not a new one with the same name.
+    pub uid: Option<str>,
+}
+
+pub enum Patch {
+    /// RFC 7386: `null` removes a field and a list replaces the whole list.
+    Merge { json: str },
+    /// Kubernetes' own merge, which knows some lists by key. Built-in types only.
+    Strategic { json: str },
+    /// RFC 6902: a list of operations.
+    Json { json: str },
+}
+
+pub enum Event<K> {
+    Added { object: K },
+    Modified { object: K },
+    Deleted { object: K },
+    /// Nothing changed, but a new watch can start from here.
+    Bookmark { resource_version: str },
+}
+
+/// A namespaced type in every namespace, or a cluster-scoped type.
+pub fn Api.all<K: Resource>() -> Api<K> {
+    let api: Api<K> = Api { resource: Resource.resource_type<K>(), ns: .None }
+    api
+}
+
+pub fn Api.namespaced<K: Resource>(ns: str) -> Api<K> {
+    let api: Api<K> = Api { resource: Resource.resource_type<K>(), ns: .Some(ns.clone()) }
+    api
+}
+
+/// A type known only at run time.
+pub fn Api.dynamic(resource: ResourceType, ns: Option<str>) -> Api<Dynamic> {
+    let api: Api<Dynamic> = Api { resource: resource.clone(), ns: ns.clone() }
+    api
+}
+
+pub fn Api.get<K: Object + std.Json>(a: Api<K>, name: str) -> K needs { kube.Server } fails { Error } {
+    decode<K>(send(Request { verb: .Get, path: a.path_of(name)? })?)?
+}
+
+/// Like `get`, with `.None` when there is no such object.
+pub fn Api.get_opt<K: Object + std.Json>(a: Api<K>, name: str) -> Option<K> needs { kube.Server } fails { Error } {
+    let reply = kube.Server.call(Request { verb: .Get, path: a.path_of(name)? })?
+    let body = try { ok_body(reply)? } catch { e => if e.is_not_found() { return .None } else { fail e } }
+    .Some(decode<K>(body)?)
+}
+
+/// One page. When `metadata.continue_token` is set there is another.
+pub fn Api.list<K: Object + std.Json>(a: Api<K>, options: ListOptions) -> ObjectList<K> needs { kube.Server } fails { Error } {
+    let query = selectors(options.label_selector, options.field_selector)
+    if options.limit is .Some(n) { query.push(("limit", "$n")) }
+    if !options.continue_token.is_empty() { query.push(("continue", options.continue_token.clone())) }
+    decode<ObjectList<K>>(send(Request { verb: .Get, path: a.collection()?, query })?)?
+}
+
+/// Every page, 500 objects at a time. The version is the one to watch from.
+pub fn Api.list_all<K: Object + std.Json>(a: Api<K>, options: ListOptions) -> ObjectList<K> needs { kube.Server } fails { Error } {
+    let next = options.clone()
+    if next.limit.is_none() { next.limit = .Some(500) }
+    let all: ObjectList<K> = a.list(next)?
+    while !all.metadata.continue_token.is_empty() {
+        next.continue_token = all.metadata.continue_token.clone()
+        let page = a.list(next)?
+        all.metadata = page.metadata.clone()
+        for item in move page.items { all.items.push(move item) }
+    }
+    all
+}
+
+pub fn Api.create<K: Object + std.Json>(a: Api<K>, object: K) -> K needs { kube.Server } fails { Error } {
+    a.check_ns(object.metadata())?
+    let path = a.writable_collection()?
+    decode<K>(send(Request { verb: .Create, path, body: to_body(object, a.resource)? })?)?
+}
+
+/// Go's `Update`: writes the whole object, and fails with a conflict if it changed since it was
+/// read. Fields that `K` doesn't model are lost, so prefer `apply` for types you don't own.
+pub fn Api.replace<K: Object + std.Json>(a: Api<K>, object: K) -> K needs { kube.Server } fails { Error } {
+    a.replace_at(object, "")?
+}
+
+pub fn Api.replace_status<K: Object + std.Json>(a: Api<K>, object: K) -> K needs { kube.Server } fails { Error } {
+    a.replace_at(object, "/status")?
+}
+
+/// Server-side apply: creates the object, or updates only the fields it names.
+pub fn Api.apply<K: Object + std.Json>(a: Api<K>, object: K, options: ApplyOptions) -> K needs { kube.Server } fails { Error } {
+    a.apply_at(object, options, "")?
+}
+
+pub fn Api.apply_status<K: Object + std.Json>(a: Api<K>, object: K, options: ApplyOptions) -> K needs { kube.Server } fails { Error } {
+    a.apply_at(object, options, "/status")?
+}
+
+pub fn Api.patch<K: Object + std.Json>(a: Api<K>, name: str, patch: Patch) -> K needs { kube.Server } fails { Error } {
+    a.patch_at(name, patch, "")?
+}
+
+pub fn Api.patch_status<K: Object + std.Json>(a: Api<K>, name: str, patch: Patch) -> K needs { kube.Server } fails { Error } {
+    a.patch_at(name, patch, "/status")?
+}
+
+/// Asks for the object to go. One with finalizers stays, marked, until they are done.
+pub fn Api.delete<K>(a: Api<K>, name: str, options: DeleteOptions) needs { kube.Server } fails { Error } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("apiVersion", "v1")
+    w.field_str("kind", "DeleteOptions")
+    if options.propagation is .Some(p) {
+        w.field_str("propagationPolicy", match p { .Background => "Background", .Foreground => "Foreground", .Orphan => "Orphan" })
+    }
+    if options.uid is .Some(uid) { w.field_object("preconditions") { mut o => o.field_str("uid", uid) } }
+    w.end_object()
+    let _ = send(Request { verb: .Delete, path: a.path_of(name)?, body: std.json.Writer.finish(move w) })?
+}
+
+/// One watch, until `on_event` returns `false` or the server ends it.
+///
+/// It doesn't reconnect. After `.Closed`, or a failure that `is_retryable`, watch again from the
+/// last version seen. After one that `is_expired`, list again first.
+pub fn Api.watch<K: Object + std.Json>(a: Api<K>, options: WatchOptions, on_event: |Event<K>| -> bool) -> WatchEnd needs { kube.Server } fails { Error } {
+    let query = selectors(options.label_selector, options.field_selector)
+    query.push(("watch", "true"))
+    query.push(("allowWatchBookmarks", "true"))
+    query.push(("resourceVersion", options.resource_version.clone()))
+    query.push(("timeoutSeconds", "${options.timeout_seconds}"))
+    // The callback can't fail, so a bad line is kept here and reported once the watch stops.
+    let bad: Option<Error> = .None
+    let end = kube.Server.watch(Request { verb: .Get, path: a.collection()?, query }) { line =>
+        let parsed: Result<Event<K>, Error> = try parse_event<K>(line)
+        match parsed {
+            .Ok(event) => on_event(event),
+            .Err(e) => {
+                bad = .Some(e.clone())
+                false
+            },
+        }
+    }?
+    if bad is .Some(e) { fail e.clone() }
+    end
+}
+
+@derive(std.Json)
+priv struct WatchLine {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(raw: true) object: str,
+}
+
+priv fn parse_event<K: Object + std.Json>(line: str) -> Event<K> fails { Error } {
+    let ev: WatchLine = decode<WatchLine>(line)?
+    if ev.kind == "ADDED" { return .Added(decode<K>(ev.object)?) }
+    if ev.kind == "MODIFIED" { return .Modified(decode<K>(ev.object)?) }
+    if ev.kind == "DELETED" { return .Deleted(decode<K>(ev.object)?) }
+    if ev.kind == "BOOKMARK" {
+        let mark = Dynamic { json: ev.object.clone() }
+        return .Bookmark(mark.metadata().resource_version.clone())
+    }
+    if ev.kind == "ERROR" {
+        let e = Error.from_reply(0, ev.object)
+        // Here the code is in the body, not in an HTTP status.
+        let code: ErrorCode = decode<ErrorCode>(ev.object)?
+        match e { .Api { reason, message, .. } => fail .Api { code: code.code, reason: reason.clone(), message: message.clone() }, _ => fail e }
+    }
+    fail .Decode { detail: "unknown watch event ${ev.kind}" }
+}
+
+@derive(std.Json)
+priv struct ErrorCode { code: u64 = 500 }
+
+priv fn ok_body(reply: Reply) -> str fails { Error } {
+    if reply.code < 200 || reply.code > 299 { fail Error.from_reply(reply.code, reply.body) }
+    reply.body.clone()
+}
+
+priv fn send(req: Request) -> str needs { kube.Server } fails { Error } {
+    ok_body(kube.Server.call(req)?)?
+}
+
+priv fn selectors(label: str, field: str) -> Vec<(str, str)> {
+    let query: Vec<(str, str)> = []
+    if !label.is_empty() { query.push(("labelSelector", label.clone())) }
+    if !field.is_empty() { query.push(("fieldSelector", field.clone())) }
+    query
+}
+
+priv fn Api.replace_at<K: Object + std.Json>(a: Api<K>, object: K, sub: str) -> K needs { kube.Server } fails { Error } {
+    let meta = object.metadata()
+    a.check_ns(meta)?
+    if meta.resource_version.is_empty() {
+        fail .Invalid { detail: "replace needs the resource version you read, or it could undo someone else's change" }
+    }
+    let path = "${a.path_of(meta.name)?}$sub"
+    decode<K>(send(Request { verb: .Replace, path, body: to_body(object, a.resource)? })?)?
+}
+
+priv fn Api.apply_at<K: Object + std.Json>(a: Api<K>, object: K, options: ApplyOptions, sub: str) -> K needs { kube.Server } fails { Error } {
+    let meta = object.metadata()
+    a.check_ns(meta)?
+    if options.field_manager.is_empty() { fail .Invalid { detail: "apply needs a field manager" } }
+    let path = "${a.path_of(meta.name)?}$sub"
+    let query: Vec<(str, str)> = [("fieldManager", options.field_manager.clone())]
+    if options.force { query.push(("force", "true")) }
+    decode<K>(send(Request { verb: .Apply, path, query, body: to_body(object, a.resource)? })?)?
+}
+
+priv fn Api.patch_at<K: Object + std.Json>(a: Api<K>, name: str, patch: Patch, sub: str) -> K needs { kube.Server } fails { Error } {
+    let path = "${a.path_of(name)?}$sub"
+    let req = match patch {
+        .Merge { json } => Request { verb: .MergePatch, path, body: json.clone() },
+        .Strategic { json } => Request { verb: .StrategicMergePatch, path, body: json.clone() },
+        .Json { json } => Request { verb: .JsonPatch, path, body: json.clone() },
+    }
+    decode<K>(send(req)?)?
+}
+
+/// An object that names another namespace would go somewhere the caller didn't ask for.
+priv fn Api.check_ns<K>(a: Api<K>, meta: ObjectMeta) fails { Error } {
+    if !meta.ns.is_empty() && meta.ns != (a.ns.clone() ?? "") {
+        fail .Invalid { detail: "object is in namespace ${meta.ns}, not ${a.ns.clone() ?? "the cluster scope"}" }
+    }
+}
+
+priv fn Api.collection<K>(a: Api<K>) -> str fails { Error } {
+    let r = a.resource
+    let path = if r.group.is_empty() { "/api/${r.version}" } else { "/apis/${r.group}/${r.version}" }
+    if a.ns is .Some(ns) {
+        if r.scope == .Cluster { fail .Invalid { detail: "${r.kind} is cluster-scoped, so it has no namespace" } }
+        path.push("/namespaces/${segment(ns, "namespace")?}")
+    }
+    "$path/${r.plural}"
+}
+
+/// The collection, for calls that act on one object.
+priv fn Api.writable_collection<K>(a: Api<K>) -> str fails { Error } {
+    if a.resource.scope == .Namespaced && a.ns.is_none() {
+        fail .Invalid { detail: "pick a namespace to work with one ${a.resource.kind}" }
+    }
+    a.collection()?
+}
+
+priv fn Api.path_of<K>(a: Api<K>, name: str) -> str fails { Error } {
+    "${a.writable_collection()?}/${segment(name, "name")?}"
+}
+
+/// One escaped path segment. (`std.url` can't run in the test VM.) An empty name must never get through: a `DELETE` without one
+/// deletes the whole collection.
+priv fn segment(text: str, what: str) -> str fails { Error } {
+    if text.is_empty() || text == "." || text == ".." { fail .Invalid { detail: "\"$text\" is not a $what" } }
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i).to_u64()
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126
+        out.push(if plain { text[i..i + 1].clone() } else { "%${hex[b / 16..b / 16 + 1]}${hex[b % 16..b % 16 + 1]}" })
+    }
+    out
+}

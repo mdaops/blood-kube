@@ -1,0 +1,210 @@
+/// The client against the in-memory server. The `demo` package runs a scenario against a real
+/// cluster too, and checks that both agree.
+namespace kube
+
+/// A custom resource, written the way a user of this package would.
+@derive(std.Json, Eq)
+priv struct Site { metadata: ObjectMeta, spec: SiteSpec, @std.Json(omit_empty: true) status: Option<SiteStatus> = .None }
+
+@derive(std.Json, Eq)
+priv struct SiteSpec { host: str, replicas: i64 = 1 }
+
+@derive(std.Json, Eq)
+priv struct SiteStatus { ready: bool }
+
+impl Object for Site { fn metadata(x: Site) -> ObjectMeta { x.metadata.clone() } }
+
+impl Resource for Site {
+    fn resource_type() -> ResourceType {
+        ResourceType { group: "example.com", version: "v1", kind: "Site", plural: "sites", scope: .Namespaced }
+    }
+}
+
+priv fn config_map(name: str, value: str) -> kube.core.v1.ConfigMap {
+    let data: Map<str, str> = Map.new()
+    data.insert("k", value.clone())
+    kube.core.v1.ConfigMap { metadata: ObjectMeta.named(name), data }
+}
+
+priv fn maps() -> Api<kube.core.v1.ConfigMap> { Api.namespaced("default") }
+
+priv fn sites() -> Api<Site> { Api.namespaced("default") }
+
+priv fn site(name: str, host: str) -> Site { Site { metadata: ObjectMeta.named(name), spec: SiteSpec { host: host.clone() } } }
+
+priv fn none() -> ListOptions { std.Default.default() }
+
+test "create, get, list and delete" {
+    provide { kube.Server.Memory } {
+        let made = maps().create(config_map("a", "1"))?
+        assert made.metadata.ns == "default" && !made.metadata.uid.is_empty()
+        assert maps().get("a")? == made
+        assert maps().get_opt("b")?.is_none()
+        assert maps().list(none())?.items.len() == 1
+        let again = try { let _ = maps().create(made)?; false } catch { e => e.is_already_exists() && e.is_conflict() }
+        assert again
+        maps().delete("a", std.Default.default())?
+        assert maps().get_opt("a")?.is_none()
+        let gone = try { maps().delete("a", std.Default.default())?; false } catch { e => e.is_not_found() }
+        assert gone
+    }
+}
+
+test "replace refuses to undo someone else's change" {
+    provide { kube.Server.Memory } {
+        let mine = maps().create(config_map("a", "1"))?
+        let _ = maps().patch("a", .Merge("{\"data\":{\"k\":\"theirs\"}}"))?
+        mine.data.insert("k", "mine")
+        let lost = try { let _ = maps().replace(mine)?; false } catch { e => e.is_conflict() }
+        assert lost && maps().get("a")?.data.get("k")? == "theirs"
+        mine.metadata.resource_version = ""
+        let blind = try { let _ = maps().replace(mine)?; "" } catch { e => e.describe() }
+        assert blind.starts_with("invalid: replace needs the resource version")
+    }
+}
+
+test "apply owns only the fields it names" {
+    provide { kube.Server.Memory } {
+        let first = config_map("a", "1")
+        first.data.insert("old", "x")
+        let _ = maps().apply(first, ApplyOptions { field_manager: "me" })?
+        let _ = maps().patch("a", .Merge("{\"data\":{\"other\":\"kept\"}}"))?
+        // Leaving out a field we applied before removes it. Other people's stay.
+        let second = maps().apply(config_map("a", "2"), ApplyOptions { field_manager: "me" })?
+        assert second.data.len() == 2 && second.data.get("other")? == "kept" && second.data.get("k")? == "2"
+        // The same apply again changes nothing.
+        assert maps().apply(config_map("a", "2"), ApplyOptions { field_manager: "me" })? == second
+        let refused = try { let _ = maps().apply(config_map("a", "3"), ApplyOptions { field_manager: "you" })?; false } catch { e => e.is_conflict() }
+        assert refused
+        assert maps().apply(config_map("a", "3"), ApplyOptions { field_manager: "you", force: true })?.data.get("k")? == "3"
+    }
+}
+
+test "status and spec are written separately" {
+    provide { kube.Server.Memory } {
+        let made = sites().create(site("s", "a.example"))?
+        assert made.metadata.generation == .Some(1)
+        let next = made.clone()
+        next.status = .Some(SiteStatus { ready: true })
+        next.spec.host = "ignored.example"
+        let ready = sites().replace_status(next)?
+        assert ready.status == .Some(SiteStatus { ready: true }) && ready.spec.host == "a.example"
+        assert ready.metadata.generation == .Some(1)
+        ready.status = .None
+        ready.spec.host = "b.example"
+        let moved = sites().replace(ready)?
+        assert moved.status.is_some() && moved.spec.host == "b.example" && moved.metadata.generation == .Some(2)
+    }
+}
+
+test "finalizers hold a deleted object until they are done" {
+    provide { kube.Server.Memory } {
+        let s = site("s", "a")
+        s.metadata.finalizers.push("example.com/dns")
+        let made = sites().create(s)?
+        sites().delete("s", std.Default.default())?
+        let held = sites().get("s")?
+        assert held.metadata.is_deleting()
+        held.metadata.finalizers.clear()
+        let _ = sites().replace(held)?
+        assert sites().get_opt("s")?.is_none()
+        // Deleting by uid spares a newer object with the same name.
+        let _ = sites().create(site("s", "b"))?
+        let spared = try { sites().delete("s", DeleteOptions { uid: .Some(made.metadata.uid.clone()), propagation: .None })?; false } catch { e => e.is_conflict() }
+        assert spared
+    }
+}
+
+test "list_all follows every page" {
+    provide { kube.Server.Memory } {
+        for i in 0..7 { let _ = maps().create(config_map("m$i", "x"))? }
+        let options = none()
+        options.limit = .Some(3)
+        assert maps().list(options)?.items.len() == 3
+        let all = maps().list_all(options)?
+        assert all.items.len() == 7 && all.metadata.continue_token.is_empty()
+    }
+}
+
+priv fn seen<K: Object>(e: Event<K>) -> str {
+    match e {
+        .Added { object } => "added ${object.metadata().name}",
+        .Modified { object } => "modified ${object.metadata().name}",
+        .Deleted { object } => "deleted ${object.metadata().name}",
+        .Bookmark { .. } => "bookmark",
+    }
+}
+
+test "a watch reports changes since its version, seen through its selector" {
+    provide { kube.Server.Memory } {
+        let web = config_map("web", "1")
+        web.metadata.labels.insert("app", "web")
+        let _ = maps().create(web)?
+        let from = maps().list(none())?.metadata.resource_version.clone()
+        let _ = maps().create(config_map("other", "1"))?
+        let _ = maps().patch("web", .Merge("{\"data\":{\"k\":\"2\"}}"))?
+        // Losing the label looks like a delete.
+        let _ = maps().patch("web", .Merge("{\"metadata\":{\"labels\":null}}"))?
+        let got: Vec<str> = []
+        let end = maps().watch(WatchOptions { resource_version: from.clone(), label_selector: "app=web" }) { e => got.push(seen(e)); true }?
+        assert end == .Closed && got == ["modified web", "deleted web", "bookmark"]
+        let all: Vec<str> = []
+        let stopped = maps().watch(WatchOptions { resource_version: from }) { e => all.push(seen(e)); all.len() < 2 }?
+        assert stopped == .Stopped && all == ["added other", "modified web"]
+    }
+}
+
+test "an expired watch and a cut connection can be told apart" {
+    provide { kube.Server.Memory } {
+        let from = maps().list(none())?.metadata.resource_version.clone()
+        let _ = maps().create(config_map("a", "1"))?
+        kube.Server.MemoryControl.compact()
+        let expired = try { let _ = maps().watch(WatchOptions { resource_version: from }) { _e => true }?; false } catch { e => e.is_expired() && !e.is_retryable() }
+        assert expired
+        kube.Server.MemoryControl.fail_next(0, "cut")
+        let cut = try { let _ = maps().get("a")?; false } catch { e => e.is_retryable() && !e.is_expired() }
+        assert cut && maps().get("a")?.metadata.name == "a"
+    }
+}
+
+test "a bad object in a watch is an error, not silence" {
+    let bad = try { let _ = parse_event<Site>("{\"type\":\"ADDED\",\"object\":{\"metadata\":{},\"spec\":{}}}")?; "" } catch { e => e.describe() }
+    assert bad.starts_with("decode:")
+}
+
+test "an empty or sneaky name never reaches the server" {
+    provide { kube.Server.Memory } {
+        for name in ["", ".", ".."] {
+            let refused = try { maps().delete(name, std.Default.default())?; false } catch { e => e is .Invalid { .. } }
+            assert refused
+        }
+        assert kube.Server.MemoryControl.requests().is_empty()
+        assert maps().get_opt("a/../../secrets/b")?.is_none()
+        assert kube.Server.MemoryControl.requests() == ["Get /api/v1/namespaces/default/configmaps/a%2F..%2F..%2Fsecrets%2Fb"]
+    }
+}
+
+test "scope and namespace mistakes are caught before sending" {
+    provide { kube.Server.Memory } {
+        let everywhere: Api<kube.core.v1.ConfigMap> = Api.all()
+        let no_ns = try { let _ = everywhere.get("a")?; false } catch { e => e is .Invalid { .. } }
+        let stray = config_map("a", "1")
+        stray.metadata.ns = "elsewhere"
+        let wrong_ns = try { let _ = maps().create(stray)?; false } catch { e => e is .Invalid { .. } }
+        let node = ResourceType { group: "", version: "v1", kind: "Node", plural: "nodes", scope: .Cluster }
+        let not_namespaced = try { let _ = Api.dynamic(node, .Some("default")).list(none())?; false } catch { e => e is .Invalid { .. } }
+        assert no_ns && wrong_ns && not_namespaced
+        assert kube.Server.MemoryControl.requests().is_empty()
+    }
+}
+
+test "a dynamic object keeps fields nobody modelled" {
+    provide { kube.Server.Memory } {
+        let api = Api.dynamic(Resource.resource_type<Site>(), .Some("default"))
+        let made = api.create(Dynamic { json: "{\"metadata\":{\"name\":\"d\"},\"spec\":{\"host\":\"h\",\"extra\":[1,{\"deep\":true}]}}" })?
+        assert made.metadata().name == "d" && made.json.contains("\"extra\":[1,{\"deep\":true}]")
+        assert made.json.contains("\"kind\":\"Site\"") && sites().get("d")?.spec.host == "h"
+        let wrong = try { let _ = api.create(Dynamic { json: "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\"}}" })?; false } catch { e => e is .Invalid { .. } }
+        assert wrong
+    }
+}

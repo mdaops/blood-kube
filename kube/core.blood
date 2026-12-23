@@ -1,0 +1,39 @@
+/// The core/v1 types the client ships with. Yours need the same two short `impl`s.
+namespace kube.core.v1
+
+@derive(std.Json, Eq)
+pub struct ConfigMap {
+    pub metadata: kube.ObjectMeta,
+    @std.Json(omit_empty: true) pub data: Map<str, str> = Map.new(),
+    @std.Json(omit_empty: true, rename: "binaryData") pub binary_data: Map<str, str> = Map.new(),
+    @std.Json(omit_empty: true) pub immutable: Option<bool> = .None,
+}
+
+impl kube.Object for ConfigMap {
+    fn metadata(x: ConfigMap) -> kube.ObjectMeta { x.metadata.clone() }
+}
+
+impl kube.Resource for ConfigMap {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "ConfigMap", plural: "configmaps", scope: .Namespaced }
+    }
+}
+
+/// `data` values are base64, as on the wire.
+@derive(std.Json, Eq)
+pub struct Secret {
+    pub metadata: kube.ObjectMeta,
+    @std.Json(omit_empty: true, rename: "type") pub kind: str = "",
+    @std.Json(omit_empty: true) pub data: Map<str, str> = Map.new(),
+    @std.Json(omit_empty: true) pub immutable: Option<bool> = .None,
+}
+
+impl kube.Object for Secret {
+    fn metadata(x: Secret) -> kube.ObjectMeta { x.metadata.clone() }
+}
+
+impl kube.Resource for Secret {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "", version: "v1", kind: "Secret", plural: "secrets", scope: .Namespaced }
+    }
+}

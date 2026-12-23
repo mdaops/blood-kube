@@ -1,0 +1,62 @@
+namespace kube
+
+pub enum Error {
+    /// The connection failed or was cut.
+    Transport { detail: str },
+    /// The API server refused, with its HTTP code, machine-readable reason and message.
+    Api { code: u64, reason: str, message: str },
+    /// The API server sent something this type can't hold.
+    Decode { detail: str },
+    /// The call makes no sense, so nothing was sent.
+    Invalid { detail: str },
+    /// Another copy of this program may be in charge now, so stop.
+    LostLease { detail: str },
+}
+
+@derive(std.Json)
+priv struct Status {
+    code: u64 = 0,
+    reason: str = "",
+    message: str = "",
+}
+
+/// Reads the `Status` body Kubernetes sends with an error, or keeps the text if it isn't one.
+pub fn Error.from_reply(code: u64, body: str) -> Error {
+    let st: Status = std.json.decode<Status>(body) ?? Status { message: body.clone() }
+    .Api { code, reason: st.reason.clone(), message: st.message.clone() }
+}
+
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        .Transport { detail } => "transport: ${detail}",
+        .Api { code, reason, message } => "api ${code} ${reason}: ${message}",
+        .Decode { detail } => "decode: ${detail}",
+        .Invalid { detail } => "invalid: ${detail}",
+        .LostLease { detail } => "lost the lease: ${detail}",
+    }
+}
+
+priv fn Error.has_code(e: Error, want: u64) -> bool {
+    match e { .Api { code, .. } => code == want, _ => false }
+}
+
+pub fn Error.is_not_found(e: Error) -> bool { e.has_code(404) }
+
+/// Someone else changed the object first, owns the field, or already created it.
+pub fn Error.is_conflict(e: Error) -> bool { e.has_code(409) }
+
+pub fn Error.is_already_exists(e: Error) -> bool {
+    match e { .Api { reason, .. } => reason == "AlreadyExists", _ => false }
+}
+
+/// The server no longer has this resource version: list again.
+pub fn Error.is_expired(e: Error) -> bool { e.has_code(410) }
+
+/// Whether the same call could work later with nothing changed on our side.
+pub fn Error.is_retryable(e: Error) -> bool {
+    match e {
+        .Transport { .. } => true,
+        .Api { code, .. } => code == 429 || code >= 500,
+        _ => false,
+    }
+}

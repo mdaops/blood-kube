@@ -1,0 +1,61 @@
+/// The parts of apps/v1 `Deployment` that operators usually set. Write it with `apply`, which
+/// leaves every other field alone. `replace` would drop them.
+namespace kube.apps.v1
+
+@derive(std.Json, Eq)
+pub struct Deployment {
+    pub metadata: kube.ObjectMeta,
+    pub spec: DeploymentSpec,
+    @std.Json(omit_empty: true) pub status: Option<DeploymentStatus> = .None,
+}
+
+@derive(std.Json, Eq)
+pub struct DeploymentSpec {
+    pub replicas: i64 = 1,
+    pub selector: LabelSelector,
+    pub template: PodTemplate,
+}
+
+@derive(std.Json, Eq)
+pub struct LabelSelector {
+    @std.Json(omit_empty: true, rename: "matchLabels") pub match_labels: Map<str, str>,
+}
+
+@derive(std.Json, Eq)
+pub struct PodTemplate { pub metadata: kube.ObjectMeta, pub spec: PodSpec }
+
+@derive(std.Json, Eq)
+pub struct PodSpec { pub containers: Vec<Container> }
+
+@derive(std.Json, Eq)
+pub struct Container {
+    pub name: str,
+    pub image: str,
+    @std.Json(omit_empty: true) pub env: Vec<EnvVar> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct EnvVar { pub name: str, pub value: str = "" }
+
+@derive(std.Json, Eq)
+pub struct DeploymentStatus {
+    @std.Json(rename: "observedGeneration") pub observed_generation: i64 = 0,
+    @std.Json(rename: "updatedReplicas") pub updated_replicas: i64 = 0,
+    @std.Json(rename: "availableReplicas") pub available_replicas: i64 = 0,
+}
+
+impl kube.Object for Deployment { fn metadata(x: Deployment) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Deployment {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "apps", version: "v1", kind: "Deployment", plural: "deployments", scope: .Namespaced }
+    }
+}
+
+/// Whether every pod of the latest spec is up. The status can lag behind the spec, so numbers
+/// alone aren't enough: the controller must have seen this generation.
+pub fn Deployment.is_ready(d: Deployment) -> bool {
+    let .Some(s) = d.status else { return false }
+    s.observed_generation >= (d.metadata.generation ?? 0)
+        && s.updated_replicas >= d.spec.replicas && s.available_replicas >= d.spec.replicas
+}

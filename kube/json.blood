@@ -1,0 +1,171 @@
+/// JSON and selector helpers for the in-memory server.
+namespace kube
+
+priv fn field_of(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None }
+}
+
+/// `v.a.b`
+priv fn at(v: std.json.Value, a: str, b: str) -> Option<std.json.Value> {
+    match v.get_view(a) { .Some(x) => field_of(x, b), .None => .None }
+}
+
+/// `v.a.b` as text, or empty.
+priv fn text_at(v: std.json.Value, a: str, b: str) -> str {
+    match at(v, a, b) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+/// A copy of `v` with `key` set, keeping its place if it was there.
+priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let keys: buf<str> = std.buf.new()
+    let values: buf<std.json.Value> = std.buf.new()
+    let placed = false
+    for k in keys_of(v) {
+        let mine = k == key
+        placed = placed || mine
+        values.push(if mine { value.clone() } else { field_of(v, k) ?? .Null })
+        keys.push(k.clone())
+    }
+    if !placed {
+        keys.push(key.clone())
+        values.push(value.clone())
+    }
+    .Object { keys, values }
+}
+
+priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let keys: buf<str> = std.buf.new()
+    let values: buf<std.json.Value> = std.buf.new()
+    for k in keys_of(v) {
+        if k == key { continue }
+        values.push(field_of(v, k) ?? .Null)
+        keys.push(k.clone())
+    }
+    .Object { keys, values }
+}
+
+priv fn empty_object() -> std.json.Value { without(.Null, "") }
+
+priv fn with_meta(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    with(v, "metadata", with(field_of(v, "metadata") ?? empty_object(), key, value))
+}
+
+priv fn without_meta(v: std.json.Value, key: str) -> std.json.Value {
+    with(v, "metadata", without(field_of(v, "metadata") ?? empty_object(), key))
+}
+
+/// RFC 7386: `null` removes, objects merge, and anything else replaces.
+priv fn merged(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    if !patch.is_object() { return patch.clone() }
+    let out = if base.is_object() { base.clone() } else { empty_object() }
+    for k in keys_of(patch) {
+        let p = field_of(patch, k) ?? .Null
+        out = if p.is_null() { without(out, k) } else { with(out, k, merged(field_of(out, k) ?? .Null, p)) }
+    }
+    out
+}
+
+/// Equal whatever the order of keys.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_object() && b.is_object() {
+        if a.len() != b.len() { return false }
+        for k in keys_of(a) {
+            let .Some(y) = field_of(b, k) else { return false }
+            if !same(field_of(a, k) ?? .Null, y) { return false }
+        }
+        return true
+    }
+    if a is .List { items } {
+        let xs = items
+        if b is .List { items } {
+            if xs.len() != items.len() { return false }
+            for i in 0..xs.len() { if !same(xs.get(i), items.get(i)) { return false } }
+            return true
+        }
+        return false
+    }
+    a.encode() == b.encode()
+}
+
+/// The fields an apply claims: everything but the object's identity.
+priv fn owned_part(body: std.json.Value) -> std.json.Value {
+    let v = without(without(body, "apiVersion"), "kind")
+    for k in ["name", "namespace", "uid", "resourceVersion"] { v = without_meta(v, k) }
+    v
+}
+
+/// Whether both set some field, to different values.
+priv fn clash(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_object() && b.is_object() {
+        for k in keys_of(b) {
+            if field_of(a, k) is .Some(x) { if clash(x, field_of(b, k) ?? .Null) { return true } }
+        }
+        return false
+    }
+    !same(a, b)
+}
+
+/// `a` without the fields that `b` sets.
+priv fn minus(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    let out = a.clone()
+    for k in keys_of(b) {
+        let .Some(x) = field_of(a, k) else { continue }
+        let y = field_of(b, k) ?? .Null
+        out = if x.is_object() && y.is_object() { with(out, k, minus(x, y)) } else { without(out, k) }
+    }
+    out
+}
+
+/// `live` without the fields that were in `before` and are not in `now`.
+priv fn dropped(live: std.json.Value, before: std.json.Value, now: std.json.Value) -> std.json.Value {
+    let out = live.clone()
+    for k in keys_of(before) {
+        let .Some(l) = field_of(live, k) else { continue }
+        let b = field_of(before, k) ?? .Null
+        let n = field_of(now, k)
+        if b.is_object() && l.is_object() {
+            out = with(out, k, dropped(l, b, n ?? empty_object()))
+        } else if n.is_none() {
+            out = without(out, k)
+        }
+    }
+    out
+}
+
+priv fn terms(selector: str) -> Vec<str> { if selector.is_empty() { [] } else { selector.split(",") } }
+
+/// Labels by `=`, `==`, `!=`, `key` and `!key`; fields by name and namespace.
+priv fn supported(label: str, field: str) -> bool {
+    for t in terms(label) { if t.contains("(") || t.contains(")") || t.contains(" ") { return false } }
+    for t in terms(field) { if !t.starts_with("metadata.name=") && !t.starts_with("metadata.namespace=") { return false } }
+    true
+}
+
+priv fn selected(v: std.json.Value, label: str, field: str) -> bool {
+    let labels = at(v, "metadata", "labels") ?? empty_object()
+    for t in terms(label) {
+        let negated = t.contains("!=")
+        let parts = t.replace("!=", "=").replace("==", "=").split("=")
+        if parts.len() == 1 {
+            let absent = t.starts_with("!")
+            let key = if absent { t[1..t.len()].clone() } else { t.clone() }
+            if field_of(labels, key).is_some() == absent { return false }
+            continue
+        }
+        let found = field_of(labels, parts[0])
+        let equal = if found is .Some(x) { (x.as_str() ?? "") == parts[1] } else { false }
+        if equal == negated { return false }
+    }
+    for t in terms(field) {
+        let parts = t.split("=")
+        let key = parts[0].replace("metadata.", "")
+        if text_at(v, "metadata", key) != parts[parts.len() - 1] { return false }
+    }
+    true
+}

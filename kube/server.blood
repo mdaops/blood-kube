@@ -1,0 +1,148 @@
+/// The one door to the API server. `kube.Server.Live` goes over HTTP; `kube.Server.Memory` is a
+/// small API server for tests. Nothing above this file knows which it has.
+namespace kube
+
+@derive(Copy, Eq)
+pub enum Verb { Get, Create, Replace, Delete, MergePatch, StrategicMergePatch, JsonPatch, Apply }
+
+pub struct Request {
+    pub verb: Verb,
+    /// Already escaped, such as `/api/v1/namespaces/default/configmaps`.
+    pub path: str,
+    /// Not yet escaped.
+    pub query: Vec<(str, str)> = [],
+    pub body: str = "",
+}
+
+pub struct Reply { pub code: u64, pub body: str }
+
+@derive(Copy, Eq)
+pub enum WatchEnd {
+    /// The server ended it: watch again from the last version.
+    Closed,
+    /// Our callback returned `false`.
+    Stopped,
+}
+
+pub shareable service kube.Server {
+    /// Sends one request. A refusal is a `Reply` too.
+    fn call(req: Request) -> Reply fails { Error };
+    /// Passes each line of a watch to `on_line` until it returns `false` or the server ends it.
+    fn watch(req: Request, on_line: |str| -> bool) -> WatchEnd fails { Error };
+}
+
+pub struct Config {
+    /// Such as `https://10.96.0.1:443`, or `http://127.0.0.1:8001` for `kubectl proxy`.
+    pub base: str,
+    pub auth: Auth = .None,
+    pub max_reply_bytes: u64 = 67_108_864,
+    /// A watch this quiet is taken for dead. Keep it above the watch's own timeout.
+    pub watch_idle_ms: u64 = 330_000,
+}
+
+/// What `kube.Server.Live` uses from the outside world.
+///
+/// `std.sys.TlsRoots` says which certificate authorities to trust: see `kube.ClusterRoots`.
+pub bundle Wire = {
+    http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots,
+}
+
+/// Every call has a connection, and so a TLS session, of its own. That is what lets tasks share
+/// this layer: `http.Tls` can't be shared, so none of them see it.
+pub layer kube.Server.Live(move config: Config): kube.Server needs { Wire } {
+    fn call(req: Request) -> Reply fails { Error } { call_live(config, req)? }
+    fn watch(req: Request, on_line: |str| -> bool) -> WatchEnd fails { Error } { watch_live(config, req, on_line)? }
+}
+
+priv fn call_live(config: Config, req: Request) -> Reply needs { Wire } fails { Error } {
+    let wire = sign(config, to_http(config, req)?)?
+    provide { http.tls.Live } {
+        try { exchange(config, wire)? } catch { e => fail Error.Transport { detail: e.describe() } }
+    }
+}
+
+priv fn watch_live(config: Config, req: Request, on_line: |str| -> bool) -> WatchEnd needs { Wire } fails { Error } {
+    let wire = sign(config, to_http(config, req)?)?
+    let timeout = http.ClientTimeout { total_ms: 0, idle_ms: config.watch_idle_ms, ..http.ClientTimeout.default() }
+    provide { http.tls.Live } { watch_lines(config, wire.with_timeout(timeout), on_line)? }
+}
+
+/// API servers live on private addresses. Cleartext is only for a `http://` base, which `sign`
+/// never gives a token to.
+priv fn stream_config(config: Config) -> http.StreamConfig {
+    http.StreamConfig { allow_http: config.base.starts_with("http://"), allow_private_ips: true }
+}
+
+priv fn to_http(config: Config, req: Request) -> http.ClientRequest fails { Error } {
+    let url = "${config.base}${req.path}"
+    let sep = "?"
+    for pair in req.query {
+        url.push(sep)
+        std.url.encode_component(mut url, pair.0)
+        url.push("=")
+        std.url.encode_component(mut url, pair.1)
+        sep = "&"
+    }
+    let made = match req.verb {
+        .Get => return http.ClientRequest.get(url).with_max_response_bytes(config.max_reply_bytes),
+        .Create => (http.ClientRequest.post(url), "application/json"),
+        .Replace => (http.ClientRequest.put(url), "application/json"),
+        .Delete => (http.ClientRequest.delete(url), "application/json"),
+        .MergePatch => (http.ClientRequest.patch(url), "application/merge-patch+json"),
+        .StrategicMergePatch => (http.ClientRequest.patch(url), "application/strategic-merge-patch+json"),
+        .JsonPatch => (http.ClientRequest.patch(url), "application/json-patch+json"),
+        // JSON is valid YAML, and older servers only know this name.
+        .Apply => (http.ClientRequest.patch(url), "application/apply-patch+yaml"),
+    }
+    try {
+        made.0.with_json_body(req.body).with_header("Content-Type", made.1)?
+            .with_max_response_bytes(config.max_reply_bytes)
+    } catch { _ => fail Error.Invalid { detail: "bad header" } }
+}
+
+priv fn exchange(config: Config, req: http.ClientRequest) -> Reply needs { http.Tls, Wire } fails { http.ClientError } {
+    let s: http.HttpStream = http.HttpStream.open(req, stream_config(config))?
+    defer http.HttpStream.close(move s)
+    let code = s.status().to_u64()
+    Reply { code, body: s.read_all_text()? }
+}
+
+priv fn watch_lines(config: Config, req: http.ClientRequest, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Wire } fails { Error } {
+    let s: http.HttpStream = try { http.HttpStream.open(req, stream_config(config))? } catch {
+        e => fail Error.Transport { detail: e.describe() },
+    }
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() {
+        let body = try { s.read_all_text()? } catch { e => fail Error.Transport { detail: e.describe() } }
+        fail Error.from_reply(s.status().to_u64(), body)
+    }
+    let lines = Lines.new()
+    loop {
+        let chunk = try { s.next_chunk()? } catch { e => fail Error.Transport { detail: e.describe() } }
+        // Half a line left at the end is dropped: the next watch sends it again.
+        let .Some(bytes) = chunk else { return .Closed }
+        lines.push(bytes)
+        while lines.next()? is .Some(line) {
+            if !line.is_empty() && !on_line(line) { return .Stopped }
+        }
+    }
+}
+
+/// Cuts a byte stream into lines. Chunks can end anywhere, even inside a character.
+pub struct Lines { priv pending: std.bytes.Bytes }
+
+pub fn Lines.new() -> Lines { Lines { pending: std.bytes.Bytes.new() } }
+
+pub fn Lines.push(mut l: Lines, chunk: [u8]) { l.pending.push_bytes(chunk) }
+
+pub fn Lines.next(mut l: Lines) -> Option<str> fails { Error } {
+    let bytes = l.pending.view_of()
+    let end: u64 = 0
+    while end < bytes.len && bytes[end] != 10 { end += 1 }
+    if end == bytes.len { return .None }
+    let line = try { std.text.from_utf8_slice(bytes[0..end])? } catch {
+        std.Malformed { .. } => fail Error.Decode { detail: "watch line is not UTF-8" },
+    }
+    l.pending.consume(end + 1)
+    .Some(line)
+}

@@ -1,0 +1,72 @@
+/// Signing in, and trusting the cluster's own certificate authority.
+namespace kube
+
+/// Where Kubernetes puts a pod's credentials.
+pub const SERVICE_ACCOUNT_DIR: str = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+pub enum Auth {
+    /// For `kubectl proxy`, which signs in for us.
+    None,
+    /// A file holding a bearer token. It's read for every request, because Kubernetes replaces a
+    /// pod's token well before it expires.
+    TokenFile { path: str },
+}
+
+/// How a pod reaches its own cluster's API server.
+pub fn Config.in_cluster() -> Config needs { std.sys.Env } fails { Error } {
+    let host = std.sys.Env.var("KUBERNETES_SERVICE_HOST") ?? ""
+    let port = std.sys.Env.var("KUBERNETES_SERVICE_PORT") ?? ""
+    if host.is_empty() || port.is_empty() {
+        fail .Invalid { detail: "not in a pod: KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT are not set" }
+    }
+    // An IPv6 address needs brackets in a URL.
+    let name = if host.contains(":") { "[$host]" } else { host }
+    Config { base: "https://$name:$port", auth: .TokenFile("$SERVICE_ACCOUNT_DIR/token") }
+}
+
+/// The namespace this pod runs in.
+pub fn pod_namespace() -> str needs { std.sys.Fs } fails { Error } {
+    read_small("$SERVICE_ACCOUNT_DIR/namespace")?
+}
+
+/// Trusts only the certificate authorities in this PEM file, and none of the system's. Provide it
+/// around `kube.Server.Live`.
+pub layer kube.RootsFrom(move path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(std.sys.Fs.read(path)?)
+        .Pem { bytes }
+    }
+}
+
+/// `kube.RootsFrom` with the pod's own cluster CA.
+pub layer kube.ClusterRoots: std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(std.sys.Fs.read("$SERVICE_ACCOUNT_DIR/ca.crt")?)
+        .Pem { bytes }
+    }
+}
+
+priv fn read_small(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        _ => fail Error.Invalid { detail: "can't read $path" },
+    }
+    let trimmed = text.trim()
+    if trimmed.is_empty() { fail .Invalid { detail: "$path is empty" } }
+    trimmed
+}
+
+/// Adds the credentials, unless that would send them where anyone could read them.
+priv fn sign(config: Config, req: http.ClientRequest) -> http.ClientRequest needs { std.sys.Fs } fails { Error } {
+    match config.auth {
+        .None => req.clone(),
+        .TokenFile { path } => {
+            if !config.base.starts_with("https://") {
+                fail .Invalid { detail: "refusing to send a token to ${config.base} without TLS" }
+            }
+            let token = read_small(path)?
+            try { req.clone().with_bearer(token)? } catch { _ => fail Error.Invalid { detail: "$path doesn't hold a usable token" } }
+        },
+    }
+}

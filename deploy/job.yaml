@@ -1,0 +1,22 @@
+# Runs the scenario once, inside the cluster. Apply demo/site-crd.yaml and rbac.yaml first.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: kube-demo, namespace: default}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: kube-demo
+      restartPolicy: Never
+      containers:
+        - name: kube-demo
+          image: kube-demo
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

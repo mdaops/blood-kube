@@ -1,0 +1,25 @@
+# Two copies of the operator, of which one works at a time. Apply demo/site-crd.yaml and
+# rbac.yaml first.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: site-operator, namespace: default}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: site-operator}}
+  template:
+    metadata: {labels: {app: site-operator}}
+    spec:
+      serviceAccountName: kube-demo
+      containers:
+        - name: operator
+          image: kube-demo
+          imagePullPolicy: IfNotPresent
+          args: [operator]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

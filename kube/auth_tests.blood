@@ -1,0 +1,46 @@
+namespace kube
+
+priv fn pod() -> Config { Config { base: "https://10.0.0.1:443", auth: .TokenFile("$SERVICE_ACCOUNT_DIR/token") } }
+
+priv fn write_token(token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(SERVICE_ACCOUNT_DIR)?
+    std.sys.write_text("$SERVICE_ACCOUNT_DIR/token", token)?
+}
+
+test "a replaced token is used from the next request" {
+    provide { std.sys.MemFs } {
+        let req = http.ClientRequest.get("https://10.0.0.1:443/api")
+        write_token("first\n")?
+        assert sign(pod(), req)?.headers.get("Authorization") == .Some("Bearer first")
+        write_token("second")?
+        assert sign(pod(), req)?.headers.get("Authorization") == .Some("Bearer second")
+    }
+}
+
+test "a token never goes out without TLS, and a missing or empty one is an error" {
+    provide { std.sys.MemFs } {
+        let req = http.ClientRequest.get("http://10.0.0.1/api")
+        let missing = try { let _ = sign(pod(), req)?; "" } catch { e => e.describe() }
+        assert missing.contains("can't read")
+        write_token(" \n")?
+        let empty = try { let _ = sign(pod(), req)?; "" } catch { e => e.describe() }
+        assert empty.contains("is empty")
+        write_token("secret-token")?
+        for base in ["http://10.0.0.1", "HTTPS://10.0.0.1", "10.0.0.1"] {
+            let said = try { let _ = sign(Config { base: base.clone(), auth: .TokenFile("$SERVICE_ACCOUNT_DIR/token") }, req)?; "" } catch { e => e.describe() }
+            assert said.contains("without TLS") && !said.contains("secret-token")
+        }
+    }
+}
+
+test "a pod finds its API server from its environment" {
+    provide { std.sys.Env.Test } {
+        let outside = try { let _ = Config.in_cluster()?; "" } catch { e => e.describe() }
+        assert outside.contains("not in a pod")
+        std.sys.Env.TestControl.set("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+        std.sys.Env.TestControl.set("KUBERNETES_SERVICE_PORT", "443")
+        assert Config.in_cluster()?.base == "https://10.96.0.1:443"
+        std.sys.Env.TestControl.set("KUBERNETES_SERVICE_HOST", "fd00::1")
+        assert Config.in_cluster()?.base == "https://[fd00::1]:443"
+    }
+}

@@ -1,0 +1,181 @@
+/// Only one copy of a program works at a time, however many run.
+namespace kube.runtime
+
+/// `coordination.k8s.io/v1` `Lease`.
+@derive(std.Json, Eq)
+pub struct Lease { pub metadata: kube.ObjectMeta, pub spec: LeaseSpec }
+
+@derive(std.Json, Eq)
+pub struct LeaseSpec {
+    @std.Json(omit_empty: true, rename: "holderIdentity") pub holder: Option<str> = .None,
+    @std.Json(omit_empty: true, rename: "leaseDurationSeconds") pub duration_seconds: Option<i64> = .None,
+    @std.Json(omit_empty: true, rename: "acquireTime") pub acquire_time: Option<str> = .None,
+    @std.Json(omit_empty: true, rename: "renewTime") pub renew_time: Option<str> = .None,
+    @std.Json(omit_empty: true, rename: "leaseTransitions") pub transitions: Option<i64> = .None,
+}
+
+impl kube.Object for Lease { fn metadata(x: Lease) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Lease {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "coordination.k8s.io", version: "v1", kind: "Lease", plural: "leases", scope: .Namespaced }
+    }
+}
+
+/// The times are `client-go`'s defaults. Keep `renew_deadline_ms` well under `lease_ms`: the gap
+/// is what stops two copies working at once.
+pub struct Election {
+    pub ns: str,
+    /// The `Lease` that every copy shares.
+    pub name: str,
+    /// Different in every copy, such as the pod's name.
+    pub identity: str,
+    pub lease_ms: u64 = 15_000,
+    pub renew_deadline_ms: u64 = 10_000,
+    pub retry_ms: u64 = 2_000,
+}
+
+/// The lease as last seen, and when we first saw it like that. Other machines' clocks may be
+/// wrong, so a lease expires by how long *we* have watched it stay the same.
+priv struct Sighting { version: str, at_ns: u64 }
+
+/// Waits to become the leader, then runs `lead`. Fails with `LostLease`, and cancels `lead`, if it
+/// can't keep the lease. Gives the lease up when `lead` ends, so the next copy
+/// needn't wait.
+///
+/// Cancelling reaches `lead` where it sleeps or waits for the network, so a long calculation
+/// should check for itself.
+pub fn elected(e: Election, lead: || -> Result<(), kube.Error>)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    if e.identity.is_empty() || e.renew_deadline_ms >= e.lease_ms || e.retry_ms >= e.renew_deadline_ms {
+        fail .Invalid { detail: "an election needs an identity, and retry < renew deadline < lease" }
+    }
+    let seen = Sighting { version: "", at_ns: 0 }
+    let started = std.sys.Clock.now()
+    while try_lead(e, mut seen)? != .Ours {
+        try { std.tasks.sleep(jittered(e.retry_ms))? } catch { std.tasks.Cancelled { .. } => return }
+        started = std.sys.Clock.now()
+    }
+    std.Log.info("${e.identity} is the leader of ${e.name}")
+    // Renewing gets a task of its own. If that fails it cancels the scope, which stops `lead`.
+    let lost: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move lost)
+    let end: Result<(), kube.Error> = .Ok(())
+    scope {
+        // The token has to outlive the task that uses it, hence the second scope.
+        let all = std.tasks.scope_token()
+        scope {
+            let keeper = fork {
+                let kept: Result<(), kube.Error> = try keep(e, seen, started)
+                if kept is .Err(err) {
+                    let _ = lost.send(err.clone())
+                    all.cancel()
+                }
+            }
+            end = lead()
+            std.tasks.Task.cancel(move keeper)
+        }
+    }
+    if lost.try_recv() is .Ok(err) { fail err.clone() }
+    // A cancelled task can't use the network, so then the lease just runs out.
+    if !cancelled() { give_up(e) }
+    if end is .Err(err) { fail err.clone() }
+}
+
+/// Renews until cancelled. `last` is when the latest successful attempt began, never when it
+/// ended, so a slow reply can't make the lease look fresher than it is.
+priv fn keep(e: Election, first: Sighting, started: u64)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+    let seen = Sighting { version: first.version.clone(), at_ns: first.at_ns }
+    let last = started
+    loop {
+        try { std.tasks.sleep(std.time.millis(e.retry_ms.to_i64()))? } catch { std.tasks.Cancelled { .. } => return }
+        let began = std.sys.Clock.now()
+        let end = last + e.renew_deadline_ms * 1_000_000
+        if began >= end { fail .LostLease { detail: "couldn't renew ${e.name} in ${e.renew_deadline_ms} ms" } }
+        // A call that hangs must not outlive the lease.
+        let left = std.time.Duration { ns: (end - began).to_i64() }
+        let ours: Option<(Claim, Sighting)> = try { .Some(with_timeout(left) { renew(e, seen)? }) } catch {
+            std.tasks.Timeout { .. } => .None,
+            err => {
+                std.Log.warn("renewing ${e.name}: ${err.describe()}")
+                .None
+            },
+        }
+        let .Some(answer) = ours else { continue }
+        seen = answer.1.clone()
+        if answer.0 == .Ours { last = began }
+        if answer.0 == .Theirs { fail .LostLease { detail: "someone else holds ${e.name}" } }
+    }
+}
+
+priv fn renew(e: Election, seen: Sighting) -> (Claim, Sighting) needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let now = seen.clone()
+    let claim = try_lead(e, mut now)?
+    (claim, now)
+}
+
+@derive(Copy, Eq)
+priv enum Claim {
+    Ours,
+    Theirs,
+    /// Someone changed the lease as we wrote it, so look again.
+    Unsure,
+}
+
+/// Takes or renews the lease if we may.
+priv fn try_lead(e: Election, mut seen: Sighting) -> Claim needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let api: kube.Api<Lease> = kube.Api.namespaced(e.ns)
+    let now_text = micro_time(std.sys.Clock.wall())
+    let mine = LeaseSpec {
+        holder: .Some(e.identity.clone()), duration_seconds: .Some((e.lease_ms / 1_000).to_i64()),
+        acquire_time: .Some(now_text.clone()), renew_time: .Some(now_text.clone()), transitions: .Some(0),
+    }
+    let found = api.get_opt(e.name)?
+    let .Some(lease) = found else {
+        return try {
+            let _ = api.create(Lease { metadata: kube.ObjectMeta.named(e.name), spec: mine })?
+            .Ours
+        } catch { err => if err.is_conflict() { .Unsure } else { fail err } }
+    }
+    let now = std.sys.Clock.now()
+    if lease.metadata.resource_version != seen.version {
+        seen.version = lease.metadata.resource_version.clone()
+        seen.at_ns = now
+    }
+    let holder = lease.spec.holder.clone() ?? ""
+    if holder != e.identity && !holder.is_empty() {
+        // Go by the holder's own promise, which may be longer than ours.
+        let promised = std.num.max<i64>(lease.spec.duration_seconds ?? 0, 0).to_u64() * 1_000
+        if now < seen.at_ns + std.num.max<u64>(promised, e.lease_ms) * 1_000_000 { return .Theirs }
+    }
+    if holder == e.identity {
+        mine.acquire_time = lease.spec.acquire_time.clone()
+        mine.transitions = lease.spec.transitions
+    } else {
+        mine.transitions = .Some((lease.spec.transitions ?? 0) + 1)
+    }
+    // The version makes this safe: if another copy got there first, it's a conflict.
+    try {
+        let _ = api.replace(Lease { metadata: lease.metadata.clone(), spec: mine })?
+        .Ours
+    } catch { err => if err.is_conflict() { .Unsure } else { fail err } }
+}
+
+priv fn give_up(e: Election) needs { kube.Server, std.Log } {
+    let api: kube.Api<Lease> = kube.Api.namespaced(e.ns)
+    try {
+        let lease = api.get(e.name)?
+        if lease.spec.holder == .Some(e.identity.clone()) {
+            lease.spec.holder = .Some("")
+            let _ = api.replace(lease)?
+        }
+    } catch { err => std.Log.warn("releasing ${e.name}: ${err.describe()}") }
+}
+
+/// `metav1.MicroTime`, which insists on six decimals.
+priv fn micro_time(t: std.time.Timestamp) -> str {
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - t.ns % 1_000_000_000 })
+    let micros = "${1_000_000 + t.ns % 1_000_000_000 / 1_000}"
+    "${whole.replace("Z", "")}.${micros[1..7]}Z"
+}

@@ -1,0 +1,53 @@
+/// Metadata every Kubernetes object carries, spelled as in the Kubernetes API.
+namespace kube
+
+/// `metav1.ObjectMeta`. Times stay as the RFC 3339 text the server sends.
+@derive(std.Json, Eq, std.Default)
+pub struct ObjectMeta {
+    @std.Json(omit_empty: true) pub name: str,
+    @std.Json(omit_empty: true, rename: "generateName") pub generate_name: str,
+    @std.Json(omit_empty: true, rename: "namespace") pub ns: str,
+    @std.Json(omit_empty: true) pub uid: str,
+    @std.Json(omit_empty: true, rename: "resourceVersion") pub resource_version: str,
+    @std.Json(omit_empty: true) pub generation: Option<i64>,
+    @std.Json(omit_empty: true, rename: "creationTimestamp") pub creation_timestamp: Option<str>,
+    @std.Json(omit_empty: true, rename: "deletionTimestamp") pub deletion_timestamp: Option<str>,
+    @std.Json(omit_empty: true, rename: "deletionGracePeriodSeconds") pub deletion_grace_period_seconds: Option<i64>,
+    @std.Json(omit_empty: true) pub labels: Map<str, str>,
+    @std.Json(omit_empty: true) pub annotations: Map<str, str>,
+    @std.Json(omit_empty: true, rename: "ownerReferences") pub owner_references: Vec<OwnerReference>,
+    @std.Json(omit_empty: true) pub finalizers: Vec<str>,
+}
+
+pub fn ObjectMeta.named(name: str) -> ObjectMeta {
+    ObjectMeta { name: name.clone(), ..std.Default.default() }
+}
+
+/// Being deleted, and waiting for its finalizers.
+pub fn ObjectMeta.is_deleting(m: ObjectMeta) -> bool { m.deletion_timestamp.is_some() }
+
+/// `metav1.OwnerReference`: deleting the owner deletes this object too.
+@derive(std.Json, Eq)
+pub struct OwnerReference {
+    @std.Json(rename: "apiVersion") pub api_version: str,
+    pub kind: str,
+    pub name: str,
+    pub uid: str,
+    @std.Json(omit_empty: true) pub controller: Option<bool> = .None,
+    @std.Json(omit_empty: true, rename: "blockOwnerDeletion") pub block_owner_deletion: Option<bool> = .None,
+}
+
+/// `metav1.ListMeta`.
+@derive(std.Json, Eq, std.Default)
+pub struct ListMeta {
+    @std.Json(omit_empty: true, rename: "resourceVersion") pub resource_version: str,
+    /// Set when there are more pages.
+    @std.Json(omit_empty: true, rename: "continue") pub continue_token: str,
+    @std.Json(omit_empty: true, rename: "remainingItemCount") pub remaining_item_count: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct ObjectList<K> {
+    pub metadata: ListMeta,
+    pub items: Vec<K>,
+}

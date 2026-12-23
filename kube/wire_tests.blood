@@ -1,0 +1,245 @@
+/// A scripted network under the real HTTP client: each connection plays back the next reply.
+/// No sockets, no cluster and no waiting.
+namespace kube
+
+priv enum Play {
+    /// Bytes arrive.
+    Data { text: str },
+    /// The connection breaks.
+    Reset,
+}
+
+priv struct ScriptState {
+    conns: Vec<Vec<Play>>,
+    /// The connection in use, and how far through its script we are.
+    conn: u64,
+    step: u64,
+    pending: std.bytes.Bytes,
+    sent: Vec<str>,
+    closed: u64,
+}
+
+priv shareable service Script {
+    fn add(plays: Vec<Play>);
+    fn connect() -> i32 fails { std.sys.IoError };
+    fn sent_bytes(data: [u8]);
+    fn next(max: u64) -> Option<Vec<u8>> fails { std.sys.IoError };
+    fn closed();
+    fn requests() -> Vec<str>;
+    fn close_count() -> u64;
+}
+
+priv layer Script.Memory: Script {
+    let state: std.sync.Shared<std.sync.Mutex<ScriptState>> =
+        std.sync.Shared.new_mutex<ScriptState>(ScriptState {
+            conns: [], conn: 0, step: 0, pending: std.bytes.Bytes.new(), sent: [], closed: 0,
+        })
+
+    fn add(plays: Vec<Play>) {
+        std.sync.Shared.with_mutex(state) { mut s => s.conns.push(plays.clone()) }
+    }
+    fn connect() -> i32 fails { std.sys.IoError } {
+        let ok = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.sent.len() >= s.conns.len() { false } else {
+                s.conn = s.sent.len()
+                s.step = 0
+                s.pending.clear()
+                s.sent.push("")
+                true
+            }
+        }
+        if !ok { fail std.sys.io_of(std.os.ECONNREFUSED, "script ended") }
+        100
+    }
+    fn sent_bytes(data: [u8]) {
+        let text = std.text.from_utf8_slice(data) ?? "?"
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let i = s.conn
+            let all = "${s.sent[i]}$text"
+            s.sent[i] = all
+        }
+    }
+    fn next(max: u64) -> Option<Vec<u8>> fails { std.sys.IoError } {
+        let got: (bool, Option<Vec<u8>>) = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.pending.is_empty() && s.step < s.conns[s.conn].len() {
+                let play = s.conns[s.conn][s.step].clone()
+                s.step += 1
+                match play {
+                    .Data { text } => s.pending.push_str(text)
+                    .Reset => return (true, .None)
+                }
+            }
+            if s.pending.is_empty() { return (false, .None) }
+            let n = std.num.min<u64>(max, s.pending.len())
+            let out: Vec<u8> = []
+            out.push_bytes(s.pending.view_range(0, n))
+            s.pending.consume(n)
+            (false, .Some(out))
+        }
+        if got.0 { fail std.sys.io_of(std.os.ECONNRESET, "scripted reset") }
+        got.1.clone()
+    }
+    fn closed() { std.sync.Shared.with_mutex(state) { mut s => s.closed += 1 } }
+    fn requests() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => s.sent.clone() } }
+    fn close_count() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.closed } }
+}
+
+priv layer ScriptNet: std.sys.Net needs { Script } {
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        std.os.from_raw(Script.connect()?)
+    }
+    fn send_from(_fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        Script.sent_bytes(tx.view_range(from, tx.len()))
+        tx.len() - from
+    }
+    fn recv_upto(_fd: std.os.Fd, mut into: std.bytes.Bytes, spare: u64) -> u64 fails { std.sys.IoError } {
+        into.reserve(spare)
+        let got = Script.next(spare)?
+        let .Some(bytes) = got else { return 0 }
+        into.push_bytes(bytes)
+        bytes.len()
+    }
+    fn set_nonblocking(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError } {}
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = std.os.into_raw(move fd)
+        Script.closed()
+    }
+    // The client never calls the rest.
+    fn socket(_f: std.sys.IpFamily, _k: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail unused() }
+    fn listen(_a: std.sys.SocketAddr, _o: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail unused() }
+    fn accept(_l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unused() }
+    fn accept_nonblocking(_l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unused() }
+    fn connect_start(_a: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { fail unused() }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } { fail unused() }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail unused() }
+    fn send(_fd: std.os.Fd, _b: [u8]) fails { std.sys.IoError } { fail unused() }
+    fn send_vectored2(_fd: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } { fail unused() }
+    fn try_sendfile_os(_fd: std.os.Fd, _f: std.sys.NativeFileFd, _o: u64, _l: u64) -> Option<u64> fails { std.sys.IoError } { fail unused() }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn readable(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { fail unused() }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } { fail unused() }
+    fn bind(_fd: std.os.Fd, _a: std.sys.SocketAddr) fails { std.sys.IoError } { fail unused() }
+    fn send_to(_fd: std.os.Fd, _a: std.sys.SocketAddr, _b: [u8]) -> u64 fails { std.sys.IoError } { fail unused() }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail unused() }
+}
+
+priv fn unused() -> std.sys.IoError { std.sys.io_of(std.os.ENOSYS, "not scripted") }
+
+priv layer ScriptPoll: std.sys.Poll {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.test_poller() }
+    fn register(mut _p: std.sys.Poller, _fd: i32, _t: std.sys.Token, _i: std.sys.Interest) fails { std.sys.IoError } {}
+    fn modify(mut _p: std.sys.Poller, _fd: i32, _t: std.sys.Token, _i: std.sys.Interest) fails { std.sys.IoError } {}
+    fn deregister(mut _p: std.sys.Poller, _fd: i32) fails { std.sys.IoError } {}
+    fn wait(mut _p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, _t: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        1
+    }
+    fn close(mut _p: std.sys.Poller) fails { std.sys.IoError } {}
+}
+
+priv const HEAD: str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+
+priv fn data(text: str) -> Play { .Data { text: text.clone() } }
+
+/// A whole reply with a known length.
+priv fn reply(status: str, body: str) -> Vec<Play> {
+    [data("HTTP/1.1 ${status}\r\nContent-Length: ${body.len()}\r\n\r\n$body")]
+}
+
+priv fn watch_head() -> Play { data("${HEAD}Transfer-Encoding: chunked\r\n\r\n") }
+
+/// One HTTP chunk.
+priv fn chunk(text: str) -> Play {
+    let digits = "0123456789abcdef"
+    let hex = ""
+    let n = text.len()
+    while n > 0 {
+        let d = n % 16
+        hex = "${digits[d..d + 1]}$hex"
+        n /= 16
+    }
+    data("$hex\r\n$text\r\n")
+}
+
+priv fn event(name: str, version: u64) -> str {
+    "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"$name\",\"resourceVersion\":\"$version\"}}}\n"
+}
+
+priv fn live() -> Config { Config { base: "http://127.0.0.1:8001" } }
+
+test "a watch cut mid-event delivers the whole ones, then says the connection broke" {
+    provide { Script.Memory } {
+        provide { ScriptNet, ScriptPoll, http.LiteralLookup, std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
+            provide { kube.Server.Live(live()) } {
+                let half = event("b", 12)
+                Script.add([watch_head(), chunk(event("a", 11)), chunk(half[0..30].clone()), .Reset])
+                let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+                let names: Vec<str> = []
+                let cut = try {
+                    let _ = api.watch(WatchOptions { resource_version: "10" }) { e =>
+                        if e is .Added { object } { names.push(object.metadata.name.clone()) }
+                        true
+                    }?
+                    false
+                } catch { e => e.is_retryable() }
+                assert cut && names == ["a"]
+                let sent = Script.requests()[0].clone()
+                assert sent.starts_with("GET /api/v1/namespaces/default/configmaps?watch=true&allowWatchBookmarks=true&resourceVersion=10&timeoutSeconds=290 ")
+                assert Script.close_count() == 1
+            }
+        }
+    }
+}
+
+test "a watch refused with 410 is expired, and stopping early closes the connection" {
+    provide { Script.Memory } {
+        provide { ScriptNet, ScriptPoll, http.LiteralLookup, std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
+            provide { kube.Server.Live(live()) } {
+                let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+                Script.add(reply("410 Gone", "{\"code\":410,\"reason\":\"Expired\"}"))
+                let expired = try { let _ = api.watch(WatchOptions { resource_version: "1" }) { _e => true }?; false } catch { e => e.is_expired() }
+                Script.add([watch_head(), chunk("${event("a", 2)}${event("b", 3)}")])
+                let count: u64 = 0
+                let end = api.watch(WatchOptions { resource_version: "1" }) { _e => count += 1; false }?
+                assert expired && end == .Stopped && count == 1 && Script.close_count() == 2
+            }
+        }
+    }
+}
+
+test "each write uses its own media type, and queries are escaped" {
+    provide { Script.Memory } {
+        provide { ScriptNet, ScriptPoll, http.LiteralLookup, std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.TlsRoots.Empty } {
+            provide { kube.Server.Live(live()) } {
+                let api: Api<kube.core.v1.ConfigMap> = Api.namespaced("default")
+                let ok = "{\"metadata\":{\"name\":\"a\"}}"
+                for _ in 0..4 { Script.add(reply("200 OK", ok)) }
+                let _ = api.patch("a", .Merge("{}"))?
+                let _ = api.patch("a", .Json("[]"))?
+                let _ = api.apply(kube.core.v1.ConfigMap { metadata: ObjectMeta.named("a") }, ApplyOptions { field_manager: "a&force=true" })?
+                Script.add(reply("200 OK", "{\"metadata\":{},\"items\":[]}"))
+                let _ = api.get("a")?
+                let _ = api.list(ListOptions { label_selector: "a=b,c!=d", ..std.Default.default() })?
+                let sent = Script.requests()
+                assert sent[0].contains("application/merge-patch+json") && sent[1].contains("application/json-patch+json")
+                assert sent[2].contains("application/apply-patch+yaml") && sent[2].contains("fieldManager=a%26force%3Dtrue ")
+                assert sent[4].contains("labelSelector=a%3Db%2Cc%21%3Dd ")
+            }
+        }
+    }
+}
+
+test "lines come out whole however the bytes are cut" (seed: u64, mut t: std.Tape) {
+    let text = "{\"a\":\"é\"}\n\n{\"b\":\"🔥\"}\n"
+    let bytes = std.bytes.of_str(text)
+    let lines = Lines.new()
+    let got: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min<u64>(at + 1 + t.pick(8), bytes.len())
+        lines.push(bytes.view_of()[at..end])
+        while lines.next()? is .Some(line) { got.push(line) }
+        at = end
+    }
+    assert got == ["{\"a\":\"é\"}", "", "{\"b\":\"🔥\"}"]
+}

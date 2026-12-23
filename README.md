@@ -1,0 +1,113 @@
+# kube
+
+A typed Kubernetes client for [Blood](https://github.com/anomalyco/blood) 0.0.19. The shape follows Rust's `kube-rs`
+(`Api<K>`, a `Resource` trait); the words follow Go's `client-go` and the Kubernetes docs.
+
+```rust
+let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
+let one = maps.get("settings")?
+let all = maps.list_all(std.Default.default())?
+let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
+```
+
+Any type works: derive `std.Json` and add two short `impl`s, as in `demo/site.blood`. For types known only at run time,
+`kube.Api.dynamic` keeps the raw JSON.
+
+| Go | Here |
+|---|---|
+| `Get`, `List`, `Create`, `Update`, `Delete` | `get`, `list`, `create`, `replace`, `delete` |
+| `Get` + `IsNotFound` | `get_opt` |
+| `UpdateStatus` | `replace_status`, `patch_status`, `apply_status` |
+| `Patch(ApplyPatchType)` | `apply` |
+| `Watch` | `watch`, one connection, no reconnecting |
+| `apierrors.IsConflict` | `e.is_conflict()` |
+| dynamic client | `Api.dynamic` |
+| fake clientset | `kube.Server.Memory` |
+
+## Writing an operator
+
+`kube.runtime` is the part Go's controller-runtime plays. `demo/operator.blood` is a whole operator in about 75 lines:
+
+```rust
+let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
+kube.runtime.run(c) { site => try reconcile(site) }?
+```
+
+| Go | Here |
+|---|---|
+| `Reconciler`, `ctrl.Result` | the callback, `Action.Done` or `.RequeueAfter` |
+| `For`, `Owns` | `api`, `owns` |
+| `SetControllerReference` | `controlled_by` |
+| `controllerutil` finalizers | `finalized` |
+| leader election | `elected` |
+| informer | `follow` |
+
+- Each watched type has a task and a connection. One worker does the reconciling, one object at a time.
+- The callback gets the object as last seen, not a name, and it can be a moment out of date.
+- Dropped watches resume, expired ones list again, and an object that fails is retried with growing waits.
+- Until the first list works, a 403 or 404 ends the program, because the permissions or the type are probably missing.
+
+Tests run operators on a simulated clock: provide `kube.Server.Memory`, `std.tasks.Tasks.Deterministic` and
+`std.tasks.SimClock`, as `demo/operator_tests.blood` does. Layers with state must keep it in a `Channel`, because the
+simulator has no mutexes.
+
+## Connecting
+
+In a pod, with its service account:
+
+```rust
+provide { std.sys.Host, http.DnsLookup } {
+    let config = kube.Config.in_cluster()?
+    provide { kube.ClusterRoots } { provide { kube.Server.Live(config) } {
+        // use kube.Api here
+    } }
+}
+```
+
+`demo/main.blood` also shows `kubectl proxy`, and HTTPS with your own CA and token files. The token is read again for
+every request, since Kubernetes replaces it. `deploy/` has a Dockerfile, a Job and a minimal Role:
+
+```sh
+docker build -f deploy/Dockerfile -t kube-demo .
+kind load docker-image kube-demo
+kubectl apply -f demo/site-crd.yaml -f deploy/rbac.yaml
+kubectl apply -f deploy/job.yaml && kubectl logs -f job/kube-demo
+```
+
+## Three safety choices
+
+- `replace` needs the resource version you read. Without one it could silently undo someone else's change.
+- An empty name is refused before sending, because `DELETE` without a name deletes the whole collection.
+- A token is never sent without TLS, and only the cluster's own CA is trusted.
+
+## Testing
+
+```sh
+blood test
+```
+
+Code that `needs { kube.Server }` runs unchanged on `kube.Server.Memory`. `demo/` checks the fake against output
+recorded from Kubernetes 1.38. To repeat that on a **test** cluster (it creates and deletes `demo-*` objects):
+
+```sh
+kubectl apply -f demo/site-crd.yaml
+kubectl proxy --port=8001 &
+blood build demo.main -o ./kube-demo && ./kube-demo http://127.0.0.1:8001 default
+```
+
+To run the sample operator against kwok or kind, with `kubectl` pointing at the cluster:
+
+```sh
+sh demo/e2e.sh
+```
+
+## Limits
+
+- Blood's TLS is unaudited pre-alpha code, so use test clusters only. It speaks TLS 1.3 and nothing older.
+- No client certificates, so a kubeconfig that uses them (kind's, for example) still needs `kubectl proxy`.
+- `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
+- One connection per call, with no pooling, and no automatic retries.
+- One worker per controller, and no metrics or health endpoints yet.
+- An operator told to stop doesn't release its lease, so another copy takes over after about 15 seconds.
+- The fake doesn't check schemas, set defaults, run controllers or delete owned objects. It knows merge patch and
+  apply, not strategic or JSON patch, and only `apply` takes ownership of fields.

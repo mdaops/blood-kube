@@ -1,0 +1,23 @@
+/// A custom resource. `site-crd.yaml` tells a real cluster about it.
+namespace demo
+
+@derive(std.Json, Eq)
+pub struct Site {
+    pub metadata: kube.ObjectMeta,
+    pub spec: SiteSpec,
+    @std.Json(omit_empty: true) pub status: Option<SiteStatus> = .None,
+}
+
+@derive(std.Json, Eq)
+pub struct SiteSpec { pub host: str, pub replicas: i64 = 1 }
+
+@derive(std.Json, Eq)
+pub struct SiteStatus { pub ready: bool }
+
+impl kube.Object for Site { fn metadata(x: Site) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for Site {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "example.com", version: "v1", kind: "Site", plural: "sites", scope: .Namespaced }
+    }
+}

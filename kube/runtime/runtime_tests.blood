@@ -1,0 +1,127 @@
+/// The queue on its own, and leader election on a simulated clock.
+namespace kube.runtime
+
+test "a key waits once, however often it's added" {
+    let q = Queue.new()
+    for key in ["a", "b", "a", "a"] { q.add(key) }
+    assert q.take(0) == .Some("a") && q.take(0) == .Some("b") && q.take(0).is_none() && q.is_empty()
+}
+
+test "a delayed key comes back on time, the earliest time wins, and news brings it forward" {
+    let q = Queue.new()
+    q.add_at("a", 100)
+    q.add_at("a", 50)
+    q.add_at("a", 70)
+    assert q.next_due() == .Some(50) && q.take(49).is_none() && q.take(50) == .Some("a") && q.is_empty()
+    q.add_at("b", 100)
+    q.add("b")
+    assert q.take(0) == .Some("b") && q.is_empty()
+}
+
+test "failures wait longer each time, up to a limit, until one works" {
+    let q = Queue.new()
+    let waits: Vec<u64> = []
+    for _ in 0..5 { waits.push(backoff_ms(q.failed("a"), 1_000)) }
+    assert waits == [200, 400, 800, 1_000, 1_000]
+    q.succeeded("a")
+    assert q.failed("a") == 1 && backoff_ms(1_000_000, 300_000) == 300_000
+}
+
+test "lease times have exactly six decimals" {
+    assert micro_time(std.time.Timestamp { ns: 1_005_000 }) == "1970-01-01T00:00:00.001005Z"
+    assert micro_time(std.time.Timestamp { ns: 1_700_000_000_000_000_000 }) == "2023-11-14T22:13:20.000000Z"
+}
+
+/// The in-memory server as seen by a machine that loses its network at `from_s` until `to_s`.
+/// `hang` makes calls wait instead of failing.
+priv layer kube.Server.Unplugged(from_s: u64, to_s: u64, hang: bool): kube.Server needs { kube.Server, std.sys.Clock, std.tasks.Tasks } {
+    fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
+        unplugged(from_s, to_s, hang)?
+        kube.Server.call(req)?
+    }
+    fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
+        unplugged(from_s, to_s, hang)?
+        kube.Server.watch(req, on_line)?
+    }
+}
+
+priv fn unplugged(from_s: u64, to_s: u64, hang: bool) needs { std.sys.Clock, std.tasks.Tasks } fails { kube.Error } {
+    let now = std.sys.Clock.now() / 1_000_000_000
+    if now < from_s || now >= to_s { return }
+    if hang { std.tasks.sleep(std.time.seconds((to_s - now).to_i64())) ?? () }
+    fail .Transport { detail: "unplugged" }
+}
+
+/// Runs for the lease and reports the seconds it led from and to.
+priv fn candidate(name: str, spans: std.sync.Channel<(str, u64, u64)>, work_s: i64)
+    needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
+    let began: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    let e = Election { ns: "default", name: "demo", identity: name.clone() }
+    try { elected(e) {
+        let _ = began.send(std.sys.Clock.now())
+        std.tasks.sleep(std.time.seconds(work_s)) ?? ()
+        let done: Result<(), kube.Error> = .Ok(())
+        done
+    }? } catch { _ => () }
+    if began.try_recv() is .Ok(at) { let _ = spans.send((name.clone(), at / 1_000_000, std.sys.Clock.now() / 1_000_000)) }
+    std.sync.Channel.release(move began)
+}
+
+test "a leader hands over at once when it finishes" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        scope {
+            let a = fork { candidate("a", spans, 30) }
+            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); candidate("b", spans, 30) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 2 && all[0].0 == "a" && all[1].0 == "b"
+        // Not before `a` finished, and within one retry of it.
+        assert all[1].1 >= all[0].2 && all[1].1 <= all[0].2 + 3_000
+    }
+}
+
+test "a leader that loses its network stops before the next one starts" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        scope {
+            let a = fork { provide { kube.Server.Unplugged(20, 500, false) } { candidate("a", spans, 300) } }
+            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); candidate("b", spans, 30) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 2 && all[0].0 == "a" && all[1].0 == "b"
+        // It gave up within its deadline, and the other waited out the whole lease.
+        assert all[0].2 <= 20_000 + 10_000 + 100
+        assert all[1].1 >= all[0].2 + 3_000
+    }
+}
+
+test "a leader whose calls hang stops before the next one starts" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        scope {
+            let a = fork { provide { kube.Server.Unplugged(20, 500, true) } { candidate("a", spans, 300) } }
+            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); candidate("b", spans, 30) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 2 && all[0].0 == "a" && all[1].0 == "b"
+        // It gave up within its deadline, and the other waited out the whole lease.
+        assert all[0].2 <= 20_000 + 10_000 + 100
+        assert all[1].1 >= all[0].2 + 3_000
+    }
+}
+
+test "a short outage doesn't cost the lease" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
+        let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
+        provide { kube.Server.Unplugged(10, 15, false) } { candidate("a", spans, 60) }
+        let all = std.sync.Channel.into_vec(move spans)
+        assert all.len() == 1 && all[0].2 - all[0].1 >= 60_000
+    }
+}

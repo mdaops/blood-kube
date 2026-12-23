@@ -1,0 +1,98 @@
+/// Runs the scenario, or the operator, against a cluster. Use a test one: the scenario creates
+/// and deletes objects whose names start with `demo-`.
+///
+///     demo                                           in a pod, with its service account
+///     demo operator                                  the operator, in a pod
+///     demo http://127.0.0.1:8001 default             through `kubectl proxy`
+///     demo https://HOST:6443 default CA_FILE TOKEN_FILE
+///
+/// Set `DEMO_OPERATOR` to a name for this copy to run the operator from outside a pod.
+namespace demo
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            if args.is_empty() || args[0] == "operator" {
+                in_pod(if args.is_empty() { "" } else { std.sys.Env.var("HOSTNAME") ?? "" })?
+            } else {
+                let ns = args.get_cloned(1) ?? "default"
+                let copy = std.sys.Env.var("DEMO_OPERATOR") ?? ""
+                if args.len() == 4 {
+                    direct(kube.Config { base: args[0].clone(), auth: .TokenFile(args[3].clone()) }, ns, args[2], copy)?
+                } else {
+                    run(kube.Config { base: args[0].clone() }, ns, copy)?
+                }
+            }
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("demo: ${e.describe()}")
+                1
+            },
+        }
+    }
+}
+
+priv bundle Machine = { kube.Wire, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+
+priv fn in_pod(copy: str) needs { Machine, std.sys.Env } fails { kube.Error } {
+    let config = kube.Config.in_cluster()?
+    let ns = kube.pod_namespace()?
+    provide { kube.ClusterRoots } { run(config, ns, copy)? }
+}
+
+priv fn direct(config: kube.Config, ns: str, ca: str, copy: str) needs { Machine } fails { kube.Error } {
+    provide { kube.RootsFrom(ca.clone()) } { run(config, ns, copy)? }
+}
+
+/// `copy` names this copy of the operator. Empty runs the scenario instead.
+priv fn run(config: kube.Config, ns: str, copy: str) needs { Machine } fails { kube.Error } {
+    provide { kube.Server.Live(config.clone()) } {
+        if !copy.is_empty() {
+            provide { demo.ToStderr, demo.operator.Dns.Pretend } { operate(ns, copy)? }
+            return
+        }
+        let text = std.text.join(everything(ns)?, "\n")
+        try { std.sys.Stdio.write_out("$text\n")? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("demo: can't write the results") }
+    }
+}
+
+/// Runs the operator until it fails or is told to stop. A pod's first process gets no default
+/// handling of `SIGTERM`, so without this Kubernetes would wait 30 seconds and then kill it.
+priv fn operate(ns: str, copy: str) needs { demo.operator.Uses, std.sys.Signals } fails { kube.Error } {
+    let signals = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
+    let failed: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
+    scope {
+        let work = fork {
+            let end: Result<(), kube.Error> = try lead(ns, copy)
+            if end is .Err(e) { let _ = failed.send(e.clone()) }
+        }
+        let going = true
+        while going {
+            let got = std.sys.Signals.wait(signals, .Some(500_000_000)) ?? .None
+            going = got.is_none() && failed.len() == 0
+        }
+        std.tasks.Task.cancel(move work)
+    }
+    std.sys.SignalWatcher.close(move signals) ?? ()
+    let last = failed.try_recv()
+    std.sync.Channel.release(move failed)
+    if last is .Ok(e) { fail e.clone() }
+    std.Log.info("stopped")
+}
+
+priv fn lead(ns: str, copy: str) needs { demo.operator.Uses } fails { kube.Error } {
+    let e = kube.runtime.Election { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
+    kube.runtime.elected(e) { try demo.operator.run(ns) }?
+}
+
+/// One line for each event.
+pub layer demo.ToStderr: std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Info.severity() }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) {
+        std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())} ${level.as_str()} $msg")
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}

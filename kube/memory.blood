@@ -1,0 +1,413 @@
+/// `kube.Server.Memory`: a small API server for tests, with no network and no waiting.
+///
+/// It keeps versions, conflicts, field owners, finalizers, status and selectors the way
+/// Kubernetes does. It doesn't check schemas, set defaults, run controllers or delete owned
+/// objects, and it takes every type as registered with a status subresource.
+///
+/// A watch replays what happened since its version and then ends, as if it had timed out. Only the
+/// last 50 to 100 changes are kept, and a watch from before them is expired.
+namespace kube
+
+/// One change, with the object before and after.
+priv struct Entry {
+    version: u64,
+    path: str,
+    before: Option<std.json.Value>,
+    after: Option<std.json.Value>,
+}
+
+/// What each field manager last applied to one object.
+priv struct Applied { path: str, manager: str, fields: std.json.Value }
+
+priv struct Store {
+    version: u64,
+    /// Watches from before this version are refused as expired.
+    oldest: u64,
+    uids: u64,
+    objects: Map<str, std.json.Value>,
+    log: Vec<Entry>,
+    applied: Vec<Applied>,
+    /// Failures to answer with, soonest first.
+    faults: Vec<Reply>,
+    requests: Vec<str>,
+}
+
+/// Steers the fake from a test.
+pub service kube.Server.MemoryControl {
+    /// Forgets old changes, so watches from an earlier version expire.
+    fn compact();
+    /// Answers the next request with this instead. Code 0 cuts the connection.
+    fn fail_next(code: u64, reason: str);
+    /// Every request so far, such as `Get /api/v1/namespaces/default/configmaps`.
+    fn requests() -> Vec<str>;
+}
+
+/// The state lives in a one-slot channel instead of behind a `Mutex`: taking it out is the lock.
+/// Blood's test VM has channels but no mutexes, and only the VM can simulate time.
+pub layer kube.Server.Memory: kube.Server, kube.Server.MemoryControl {
+    let state: std.sync.Channel<Store> = new_store()
+    defer end_store(move state)
+
+    fn call(req: Request) -> Reply fails { Error } {
+        let s = take(state)
+        let reply = s.answer(req)
+        put_back(state, move s)
+        if reply.code == 0 { fail Error.Transport { detail: reply.body.clone() } }
+        reply
+    }
+    fn watch(req: Request, on_line: |str| -> bool) -> WatchEnd fails { Error } {
+        // Put the state back first, so the callback can use the server too.
+        let s = take(state)
+        let got = s.replay(req)
+        put_back(state, move s)
+        if got.0.code == 0 { fail Error.Transport { detail: got.0.body.clone() } }
+        if got.0.code != 200 { fail Error.from_reply(got.0.code, got.0.body) }
+        for line in got.1 { if !on_line(line) { return .Stopped } }
+        .Closed
+    }
+    fn compact() {
+        let s = take(state)
+        s.oldest = s.version
+        s.log.clear()
+        put_back(state, move s)
+    }
+    fn fail_next(code: u64, reason: str) {
+        let s = take(state)
+        s.faults.push(if code == 0 { Reply { code, body: reason.clone() } } else { status(code, reason, "injected by the test") })
+        put_back(state, move s)
+    }
+    fn requests() -> Vec<str> {
+        let s = take(state)
+        let all = s.requests.clone()
+        put_back(state, move s)
+        all
+    }
+}
+
+priv fn new_store() -> std.sync.Channel<Store> {
+    let ch: std.sync.Channel<Store> = std.sync.Channel.new(1)
+    put_back(ch, empty_store())
+    ch
+}
+
+/// A layer may only `defer` a plain call.
+priv fn end_store(move ch: std.sync.Channel<Store>) { std.sync.Channel.release(move ch) }
+
+priv fn take(ch: std.sync.Channel<Store>) -> Store {
+    // It closes only when the layer ends, and nothing can call the layer after that.
+    ch.recv() ?? empty_store()
+}
+
+priv fn empty_store() -> Store {
+    Store { version: 1, oldest: 0, uids: 0, objects: Map.new(), log: [], applied: [], faults: [], requests: [] }
+}
+
+/// Forgets old changes, as a real server does, so a long test doesn't run out of memory.
+priv const LOG_MAX: u64 = 100
+
+priv fn put_back(ch: std.sync.Channel<Store>, move s: Store) {
+    if s.log.len() > LOG_MAX {
+        let drop = LOG_MAX / 2
+        s.oldest = s.log[drop - 1].version
+        s.log = s.log.slice(drop, s.log.len())
+    }
+    let _ = ch.send(move s)
+}
+
+/// Where a request points.
+priv struct Target {
+    /// Up to the version, such as `/apis/apps/v1`.
+    root: str,
+    ns: str,
+    plural: str,
+    name: str,
+    sub: str,
+}
+
+/// Paths come escaped, but names Kubernetes accepts never need it.
+priv fn Target.parse(path: str) -> Option<Target> {
+    let parts = path.split("/")
+    // The first part is empty, before the leading slash.
+    let skip: u64 = if parts.len() > 1 && parts[1] == "api" { 3 } else { 4 }
+    if parts.len() <= skip { return .None }
+    let root = std.text.join(parts.slice(0, skip), "/")
+    let rest = parts.slice(skip, parts.len())
+    let ns = ""
+    // `/namespaces/x` and `/namespaces/x/status` are the namespace itself.
+    if rest.len() > 2 && rest[0] == "namespaces" && rest[2] != "status" {
+        ns = rest[1].clone()
+        rest = rest.slice(2, rest.len())
+    }
+    .Some(Target {
+        root, ns, plural: rest[0].clone(),
+        name: rest.get_cloned(1) ?? "", sub: rest.get_cloned(2) ?? "",
+    })
+}
+
+/// The store's key. Cluster-scoped objects have an empty namespace.
+priv fn Target.key(t: Target) -> str { "${t.root}|${t.plural}|${t.ns}|${t.name}" }
+
+/// Whether the object stored under `key` is in this collection.
+priv fn Target.covers(t: Target, key: str) -> bool {
+    key.starts_with(if t.ns.is_empty() { "${t.root}|${t.plural}|" } else { "${t.root}|${t.plural}|${t.ns}|" })
+}
+
+priv fn verb_name(v: Verb) -> str {
+    match v {
+        .Get => "Get", .Create => "Create", .Replace => "Replace", .Delete => "Delete",
+        .MergePatch => "MergePatch", .StrategicMergePatch => "StrategicMergePatch",
+        .JsonPatch => "JsonPatch", .Apply => "Apply",
+    }
+}
+
+priv fn status(code: u64, reason: str, message: str) -> Reply {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind", "Status")
+    w.field_str("apiVersion", "v1")
+    w.field_str("status", if code < 300 { "Success" } else { "Failure" })
+    w.field_u64("code", code)
+    w.field_str("reason", reason)
+    w.field_str("message", message)
+    w.end_object()
+    Reply { code, body: std.json.Writer.finish(move w) }
+}
+
+priv fn query_of(req: Request, name: str) -> str {
+    for pair in req.query { if pair.0 == name { return pair.1.clone() } }
+    ""
+}
+
+priv fn Store.take_fault(mut s: Store) -> Option<Reply> {
+    if s.faults.is_empty() { return .None }
+    let first = s.faults[0].clone()
+    s.faults = s.faults.slice(1, s.faults.len())
+    .Some(first)
+}
+
+priv fn Store.answer(mut s: Store, req: Request) -> Reply {
+    s.requests.push("${verb_name(req.verb)} ${req.path}")
+    if s.take_fault() is .Some(reply) { return reply.clone() }
+    let .Some(t) = Target.parse(req.path) else { return status(404, "NotFound", "no such path") }
+    if req.verb == .Get { return if t.name.is_empty() { s.list(t, req) } else { s.read(t) } }
+    if req.verb == .Delete { return s.remove(t, req) }
+    let body = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null
+    if !body.is_object() { return status(400, "BadRequest", "the body is not a JSON object") }
+    match req.verb {
+        .Create => s.create(t, body),
+        .Replace => s.replace(t, body),
+        .MergePatch => s.merge(t, body),
+        .Apply => s.apply(t, body, query_of(req, "fieldManager"), query_of(req, "force") == "true"),
+        _ => status(415, "UnsupportedMediaType", "the in-memory server only knows merge patch and apply"),
+    }
+}
+
+priv fn missing(t: Target) -> Reply { status(404, "NotFound", "${t.plural} \"${t.name}\" not found") }
+
+priv fn Store.read(s: Store, t: Target) -> Reply {
+    match s.objects.lookup(t.key()) { .Some(v) => Reply { code: 200, body: v.encode() }, .None => missing(t) }
+}
+
+priv fn Store.list(s: Store, t: Target, req: Request) -> Reply {
+    let label = query_of(req, "labelSelector")
+    let field = query_of(req, "fieldSelector")
+    if !supported(label, field) { return status(400, "BadRequest", "the in-memory server can't use this selector") }
+    let limit = std.num.parse_u64(query_of(req, "limit")) ?? 0
+    let after = query_of(req, "continue")
+    let keys: Vec<str> = []
+    for key in s.objects.keys_view() { if t.covers(key) { keys.push(key.clone()) } }
+    keys.sort()
+    let items: Vec<str> = []
+    let last = ""
+    let more = false
+    for key in keys {
+        if !after.is_empty() && key <= after { continue }
+        let .Some(v) = s.objects.lookup(key) else { continue }
+        if !selected(v, label, field) { continue }
+        if limit > 0 && items.len() == limit {
+            more = true
+            break
+        }
+        items.push(v.encode())
+        last = key.clone()
+    }
+    let token = if more { ",\"continue\":${std.json.encode(last)}" } else { "" }
+    Reply { code: 200, body: "{\"kind\":\"List\",\"metadata\":{\"resourceVersion\":\"${s.version}\"$token},\"items\":[${std.text.join(items, ",")}]}" }
+}
+
+priv fn Store.create(mut s: Store, t: Target, body: std.json.Value) -> Reply {
+    let name = text_at(body, "metadata", "name")
+    if name.is_empty() {
+        let prefix = text_at(body, "metadata", "generateName")
+        if prefix.is_empty() { return status(422, "Invalid", "metadata.name is required") }
+        name = "$prefix${s.uids + 1}"
+    }
+    let at = Target { name, ..t.clone() }
+    if s.objects.contains(at.key()) { return status(409, "AlreadyExists", "${t.plural} \"${at.name}\" already exists") }
+    // As in Kubernetes, a status sent with a new object is ignored.
+    let saved = s.commit(at, without(body, "status"), .None, false)
+    Reply { code: 201, body: saved.encode() }
+}
+
+priv fn Store.replace(mut s: Store, t: Target, body: std.json.Value) -> Reply {
+    let .Some(old) = s.objects.lookup(t.key()) else { return missing(t) }
+    if stale(old, body) { return conflict(t) }
+    Reply { code: 200, body: s.commit(t, split(t, old, body), .Some(old.clone()), false).encode() }
+}
+
+priv fn Store.merge(mut s: Store, t: Target, patch: std.json.Value) -> Reply {
+    let .Some(old) = s.objects.lookup(t.key()) else { return missing(t) }
+    if stale(old, patch) { return conflict(t) }
+    Reply { code: 200, body: s.commit(t, split(t, old, merged(old, patch)), .Some(old.clone()), false).encode() }
+}
+
+priv fn Store.apply(mut s: Store, t: Target, body: std.json.Value, manager: str, force: bool) -> Reply {
+    if manager.is_empty() { return status(422, "Invalid", "fieldManager is required") }
+    if text_at(body, "metadata", "name") != t.name { return status(400, "BadRequest", "the name in the body differs from the URL") }
+    let key = "${t.key()}|${t.sub}"
+    let fields = owned_part(body)
+    let mine: Option<std.json.Value> = .None
+    let rest: Vec<Applied> = []
+    for a in s.applied {
+        if a.path != key { rest.push(a.clone()); continue }
+        if a.manager == manager { mine = .Some(a.fields.clone()); continue }
+        if !force && clash(a.fields, fields) {
+            return status(409, "Conflict", "Apply failed with a conflict: \"${a.manager}\" owns one of these fields")
+        }
+        // Forcing takes the fields from their old owner.
+        rest.push(Applied { path: key.clone(), manager: a.manager.clone(), fields: if force { minus(a.fields, fields) } else { a.fields.clone() } })
+    }
+    let found = s.objects.lookup(t.key())
+    if found.is_none() && !t.sub.is_empty() { return missing(t) }
+    if found is .Some(old) { if stale(old, body) { return conflict(t) } }
+    rest.push(Applied { path: key, manager: manager.clone(), fields })
+    s.applied = rest
+    let .Some(old) = found else {
+        let made = s.commit(t, without(body, "status"), .None, false)
+        return Reply { code: 201, body: made.encode() }
+    }
+    // Fields we applied before and now leave out go away.
+    let base = if mine is .Some(before) { dropped(old, before, body) } else { old.clone() }
+    Reply { code: 200, body: s.commit(t, split(t, old, merged(base, body)), .Some(old.clone()), false).encode() }
+}
+
+priv fn Store.remove(mut s: Store, t: Target, req: Request) -> Reply {
+    if t.name.is_empty() { return status(405, "MethodNotAllowed", "refusing to delete a whole collection") }
+    let .Some(old) = s.objects.lookup(t.key()) else { return missing(t) }
+    let options = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null
+    let uid = text_at(options, "preconditions", "uid")
+    if !uid.is_empty() && uid != text_at(old, "metadata", "uid") { return status(409, "Conflict", "the UID is different") }
+    if has_finalizers(old) {
+        if !text_at(old, "metadata", "deletionTimestamp").is_empty() { return Reply { code: 200, body: old.encode() } }
+        return Reply { code: 200, body: s.commit(t, old, .Some(old.clone()), true).encode() }
+    }
+    s.forget(t, old)
+    status(200, "", "")
+}
+
+priv fn Store.forget(mut s: Store, t: Target, old: std.json.Value) {
+    s.version += 1
+    let _ = s.objects.remove(t.key())
+    let gone = with_meta(old, "resourceVersion", .Str("${s.version}"))
+    s.log.push(Entry { version: s.version, path: t.key(), before: .Some(gone), after: .None })
+    let prefix = "${t.key()}|"
+    s.applied = s.applied.filter { a => !a.path.starts_with(prefix) }
+}
+
+/// Stores `next` with the metadata only the server may set. A write that changes nothing gets no
+/// new version and no event, so a controller that repeats itself settles.
+priv fn Store.commit(mut s: Store, t: Target, next: std.json.Value, old: Option<std.json.Value>, deleting: bool) -> std.json.Value {
+    let v = next.clone()
+    if old is .Some(o) {
+        for field in ["uid", "creationTimestamp", "deletionTimestamp", "generation", "resourceVersion"] {
+            v = match at(o, "metadata", field) { .Some(x) => with_meta(v, field, x), .None => without_meta(v, field) }
+        }
+        if deleting {
+            v = with_meta(v, "deletionTimestamp", .Str("2026-01-01T00:00:00Z"))
+            // Being marked for deletion counts as a new generation.
+            if at(o, "metadata", "generation") is .Some(g) {
+                v = with_meta(v, "generation", std.json.Value.from_u64((g.as_u64() ?? 0) + 1))
+            }
+        }
+        if same(v, o) { return o.clone() }
+        if field_of(v, "spec") is .Some(spec) {
+            if !same(spec, field_of(o, "spec") ?? .Null) {
+                let n = (at(o, "metadata", "generation") ?? .Null).as_u64() ?? 0
+                v = with_meta(v, "generation", std.json.Value.from_u64(n + 1))
+            }
+        }
+        if !text_at(v, "metadata", "deletionTimestamp").is_empty() && !has_finalizers(v) {
+            s.forget(t, v)
+            return v
+        }
+    } else {
+        s.uids += 1
+        v = with_meta(v, "name", .Str(t.name.clone()))
+        if !t.ns.is_empty() { v = with_meta(v, "namespace", .Str(t.ns.clone())) }
+        v = with_meta(v, "uid", .Str("uid-${s.uids}"))
+        v = with_meta(v, "creationTimestamp", .Str("2026-01-01T00:00:00Z"))
+        if field_of(v, "spec").is_some() { v = with_meta(v, "generation", std.json.Value.from_u64(1)) }
+    }
+    s.version += 1
+    v = with_meta(v, "resourceVersion", .Str("${s.version}"))
+    s.objects.insert(t.key(), v.clone())
+    s.log.push(Entry { version: s.version, path: t.key(), before: old.clone(), after: .Some(v.clone()) })
+    v
+}
+
+/// The lines a watch would get, or the refusal.
+priv fn Store.replay(mut s: Store, req: Request) -> (Reply, Vec<str>) {
+    s.requests.push("Watch ${req.path}")
+    let none: Vec<str> = []
+    if s.take_fault() is .Some(reply) { return (reply.clone(), none) }
+    let .Some(t) = Target.parse(req.path) else { return (status(404, "NotFound", "no such path"), none) }
+    let label = query_of(req, "labelSelector")
+    let field = query_of(req, "fieldSelector")
+    if !supported(label, field) { return (status(400, "BadRequest", "the in-memory server can't use this selector"), none) }
+    let from = std.num.parse_u64(query_of(req, "resourceVersion")) ?? 0
+    let ok = Reply { code: 200, body: "" }
+    let lines: Vec<str> = []
+    if from < s.oldest {
+        lines.push(line_of("ERROR", status(410, "Expired", "too old resource version: $from (${s.oldest})").body))
+        return (ok, lines)
+    }
+    for e in s.log {
+        if e.version <= from || !t.covers(e.path) { continue }
+        // An object that stops matching the selector looks deleted, and one that starts, added.
+        let was = if e.before is .Some(v) { selected(v, label, field) } else { false }
+        let now = if e.after is .Some(v) { selected(v, label, field) } else { false }
+        let shown = if now { e.after.clone() } else { e.before.clone() }
+        let .Some(v) = shown else { continue }
+        if now {
+            lines.push(line_of(if was { "MODIFIED" } else { "ADDED" }, v.encode()))
+        } else if was {
+            lines.push(line_of("DELETED", with_meta(v, "resourceVersion", .Str("${e.version}")).encode()))
+        }
+    }
+    if s.version > from {
+        lines.push(line_of("BOOKMARK", "{\"metadata\":{\"resourceVersion\":\"${s.version}\"}}"))
+    }
+    (ok, lines)
+}
+
+priv fn line_of(kind: str, object: str) -> str { "{\"type\":\"$kind\",\"object\":$object}" }
+
+priv fn conflict(t: Target) -> Reply {
+    status(409, "Conflict", "the object ${t.plural} \"${t.name}\" has been modified; please apply your changes to the latest version")
+}
+
+/// Whether `body` was read at an older version than `old`.
+priv fn stale(old: std.json.Value, body: std.json.Value) -> bool {
+    let read = text_at(body, "metadata", "resourceVersion")
+    !read.is_empty() && read != text_at(old, "metadata", "resourceVersion")
+}
+
+/// The main URL can't write status, and `/status` can't write anything else.
+priv fn split(t: Target, old: std.json.Value, next: std.json.Value) -> std.json.Value {
+    let from_next = t.sub == "status"
+    let base = if from_next { old.clone() } else { next.clone() }
+    let source = if from_next { next.clone() } else { old.clone() }
+    match field_of(source, "status") { .Some(st) => with(base, "status", st), .None => without(base, "status") }
+}
+
+priv fn has_finalizers(v: std.json.Value) -> bool { (at(v, "metadata", "finalizers") ?? .Null).len() > 0 }

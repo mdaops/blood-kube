@@ -1,0 +1,69 @@
+/// List, watch, and start over when needed, for ever.
+namespace kube.runtime
+
+pub enum Seen<K> {
+    /// Everything there is. Anything not in it is gone.
+    Listed { objects: Vec<K> },
+    /// Added or modified.
+    Changed { object: K },
+    Gone { object: K },
+}
+
+pub struct Selector { pub labels: str = "", pub fields: str = "" }
+
+/// Reports every object of a type, and then every change, until the task is cancelled.
+///
+/// A dropped watch resumes where it left off and an expired one lists again. Until the first list
+/// works, a refusal such as 403 or 404 fails: the permissions or the type are probably missing.
+/// After that it's logged and retried, because it did work once.
+pub fn follow<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, on_seen: |Seen<K>| -> ())
+    needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
+    let version = ""
+    let synced = false
+    let failures: u64 = 0
+    loop {
+        let before = version.clone()
+        let wait: u64 = try {
+            follow_once(api, selector, mut version, on_seen)?
+            1_000
+        } catch {
+            e => {
+                // Being told to stop isn't a problem worth logging.
+                if cancelled() { return }
+                if !synced && version.is_empty() && !e.is_retryable() { fail e }
+                failures = if version == before { failures + 1 } else { 1 }
+                std.Log.warn("watching ${api.resource.plural}: ${e.describe()}")
+                if e.is_expired() { version = "" }
+                backoff_ms(failures, 30_000)
+            },
+        }
+        if !version.is_empty() { synced = true }
+        if version != before { failures = 0 }
+        try { std.tasks.sleep(jittered(wait))? } catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+priv fn follow_once<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, mut version: str, on_seen: |Seen<K>| -> ())
+    needs { kube.Server, std.tasks.Tasks } fails { kube.Error } {
+    if version.is_empty() {
+        let list = api.list_all(kube.ListOptions { label_selector: selector.labels.clone(), field_selector: selector.fields.clone(), ..std.Default.default() })?
+        version = list.metadata.resource_version.clone()
+        on_seen(.Listed(move list.items))
+    }
+    let options = kube.WatchOptions { resource_version: version.clone(), label_selector: selector.labels.clone(), field_selector: selector.fields.clone() }
+    let _ = api.watch(options) { e =>
+        // Move on only after the callback has the object, so nothing is skipped.
+        match e {
+            .Added { object } | .Modified { object } => {
+                on_seen(.Changed(object.clone()))
+                version = object.metadata().resource_version.clone()
+            },
+            .Deleted { object } => {
+                on_seen(.Gone(object.clone()))
+                version = object.metadata().resource_version.clone()
+            },
+            .Bookmark { resource_version } => version = resource_version.clone(),
+        }
+        !cancelled()
+    }?
+}
