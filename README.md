@@ -129,4 +129,4 @@ Each package's README lists its own limits.
 
 ## Licence
 
-No licence has been chosen yet. Until one is, all rights are reserved.
+Licensed under the [Apache License, Version 2.0](LICENSE).
