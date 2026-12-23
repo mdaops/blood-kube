@@ -65,7 +65,10 @@ pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
 }
 
 priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules) needs { Uses } fails { kube.Error } {
-    kube.runtime.run(controller<K>()) { req, cache => try reconcile<K>(rules, req, cache) }?
+    let all: kube.runtime.Workers<K> = kube.runtime.Workers.open(controller<K>())?
+    defer kube.runtime.Workers.close(move all)
+    // One original with many slow namespaces shouldn't hold up the others.
+    let _ = std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile<K>(rules, req, cache) } }?
 }
 
 /// Keeps the copies and the namespaces in memory, so a look that finds nothing to do costs nothing.

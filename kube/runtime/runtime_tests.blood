@@ -132,14 +132,16 @@ test "a new list brings back what has gone since the last" {
     let store: Map<str, kube.core.v1.ConfigMap> = Map.new()
     let q = Queue.new()
     let none = new_cache([])?
+    defer Cache.close(move none)
     let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let all: Map<str, kube.core.v1.ConfigMap> = Map.new()
     all.insert("d/a", config("a"))
     all.insert("d/b", config("b"))
-    hear(mut store, mut none, mut q, .All { objects: all.clone() }, maps)?
+    hear(mut store, none, mut q, .All { objects: all.clone() }, maps)?
     assert q.take(0).is_some() && q.take(0).is_some() && q.is_empty()
+    for key in ["d/a", "d/b"] { q.done(key) }
     let _ = all.remove("d/a")
-    hear(mut store, mut none, mut q, .All { objects: all }, maps)?
+    hear(mut store, none, mut q, .All { objects: all }, maps)?
     assert q.take(0) == .Some("d/a") && q.take(0) == .Some("d/b") && q.is_empty() && store.len() == 1
 }
 
@@ -216,25 +218,26 @@ priv fn names(all: Vec<kube.core.v1.Secret>) -> Vec<str> {
 test "the cache follows links as objects come, change hands and go" {
     let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let cache = new_cache([Watch { resource: secret_type(), to: .Annotation("from"), keep: true }])?
+    defer Cache.close(move cache)
     assert !is_loaded(cache)
     let first: Seen<kube.Dynamic> = .Listed([raw(secret("a", "d/x", "1")), raw(secret("b", "d/x", "1")), raw(secret("c", "", "1"))])
-    let _ = take_in(mut cache, secret_type(), first, maps)
+    let _ = take_in(cache, secret_type(), first, maps)
     assert is_loaded(cache)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["a", "b", "c"]
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["a", "b"]
     // One changes hands, which matters to both.
-    let touched = take_in(mut cache, secret_type(), .Changed(raw(secret("a", "d/y", "2"))), maps)
+    let touched = take_in(cache, secret_type(), .Changed(raw(secret("a", "d/y", "2"))), maps)
     assert touched.contains("d/x") && touched.contains("d/y")
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["b"] && names(cache.linked<kube.core.v1.Secret>("d", "y")?) == ["a"]
     let .Some(a) = cache.get<kube.core.v1.Secret>("d", "a")? else { assert false; return }
     assert a.type_ == .Some("2")
     // One goes.
-    assert take_in(mut cache, secret_type(), .Gone(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
+    assert take_in(cache, secret_type(), .Gone(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
     assert cache.get<kube.core.v1.Secret>("d", "b")?.is_none() && cache.linked<kube.core.v1.Secret>("d", "x")?.is_empty()
     // A new list drops whatever isn't in it.
-    let _ = take_in(mut cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = take_in(cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
     // The same list again changes nothing.
-    let _ = take_in(mut cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = take_in(cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["c"]
     assert cache.linked<kube.core.v1.Secret>("d", "y")?.is_empty() && names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["c"]
 }
@@ -242,11 +245,13 @@ test "the cache follows links as objects come, change hands and go" {
 test "reading what isn't kept is an error, and so is keeping a type twice" {
     let w = Watch { resource: secret_type(), to: .Everyone }
     let cache = new_cache([w.clone()])?
+    defer Cache.close(move cache)
     let read: Result<Vec<kube.core.v1.Secret>, kube.Error> = try cache.list<kube.core.v1.Secret>()
     assert read is .Err { .. }
     w.keep = true
-    let twice: Result<Cache, kube.Error> = try new_cache([w.clone(), w.clone()])
-    assert twice is .Err { .. }
+    let refused = false
+    try { Cache.close(new_cache([w.clone(), w.clone()])?) } catch { _ => refused = true }
+    assert refused
 }
 
 /// Can't list Secrets for the first five seconds.
@@ -385,5 +390,67 @@ test "health and metrics have pages" {
         for path in ["/healthz", "/readyz"] { assert http.call_req(http.TestReq.get(path)).body_text()? == "ok" }
         assert http.call_req(http.TestReq.get("/metrics")).body_text()?.contains("depth 3")
         assert !http.call_req(http.TestReq.get("/secrets")).is_ok()
+    }
+}
+
+/// What one look saw, and when it began and ended, in milliseconds.
+priv struct Look { name: str, value: str, began: u64, ended: u64 }
+
+test "workers share the work, never one object, and miss no change" {
+    let looks: std.sync.Channel<Look> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move looks)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Live } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        for i in 0u64..3 { let _ = maps.create(config("m$i"))? }
+        let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps.clone() }
+        let all: Workers<kube.core.v1.ConfigMap> = Workers.open(c)?
+        defer Workers.close(move all)
+        race {
+            { let _ = std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, _ =>
+                let began = std.sys.Clock.now() / 1_000_000
+                std.tasks.sleep(std.time.seconds(2)) ?? ()
+                let value = if req.object is .Some(x) { x.data.lookup("k") ?? "" } else { "-" }
+                let _ = looks.send(Look { name: req.name.clone(), value, began, ended: std.sys.Clock.now() / 1_000_000 })
+                let done: Result<Action, kube.Error> = .Ok(.Done)
+                done
+            } } },
+            {
+                // Change one while a worker has it and another is idle.
+                std.tasks.sleep(std.time.millis(1_000)) ?? ()
+                assert Metrics.text().contains("controller_runtime_active_workers{controller=\"configmap\"} 3")
+                let _ = maps.patch("m0", .Merge("{\"data\":{\"k\":\"new\"}}"))?
+                // Several arrive at once when every worker is idle.
+                std.tasks.sleep(std.time.seconds(9)) ?? ()
+                for i in 3u64..6 { let _ = maps.create(config("m$i"))? }
+                std.tasks.sleep(std.time.seconds(10)) ?? ()
+            },
+        }
+        assert Metrics.text().contains("controller_runtime_active_workers{controller=\"configmap\"} 0")
+    }
+    let seen: Vec<Look> = []
+    while looks.try_recv() is .Ok(x) { seen.push(x.clone()) }
+    for i in 0u64..6 { assert seen.filter({ x => x.name == "m$i" }).len() == if i == 0 { 2 } else { 1 } }
+    for i in 0..seen.len() { for j in 0..i {
+        assert seen[i].name != seen[j].name || seen[i].began >= seen[j].ended || seen[j].began >= seen[i].ended
+    } }
+    let again = seen.filter { x => x.name == "m0" }
+    assert again[0].value == "" && again[1].value == "new"
+    // Nobody waited for anyone else's two seconds. News can take a second or so to arrive.
+    for x in seen {
+        if x.name < "m3" { assert x.ended <= 5_000 } else { assert x.began >= 10_000 && x.began <= 11_500 }
+    }
+}
+
+test "a controller that can't go on stops every worker" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        kube.Server.MemoryControl.fail_next(403, "Forbidden")
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let all: Workers<kube.core.v1.ConfigMap> = Workers.open(Controller { api: maps })?
+        defer Workers.close(move all)
+        let end = std.tasks.all_n<(), kube.Error>(3, 3) { i => try all.work(i) { _, _ =>
+            let done: Result<Action, kube.Error> = .Ok(.Done)
+            done
+        } }
+        assert end is .Err(.Api { code: 403, .. }) && std.sys.Clock.now() < 5_000_000_000
     }
 }

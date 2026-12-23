@@ -114,7 +114,6 @@ Not yet tested: login commands against real EKS, GKE or AKS.
 
 - `kube.Server.Live` uses Blood's own TLS: unaudited pre-alpha code, TLS 1.3 only. `kubeconfig` uses OpenSSL instead.
 - One connection per call, with no pooling.
-- One worker per controller.
 - Each controller has a cache of its own, so two that keep the same type both watch and store it.
 - Nothing writes a CRD from a Blood type yet.
 
@@ -122,10 +121,10 @@ Each package's README lists its own limits.
 
 ## Roadmap
 
-1. Several workers per controller.
-2. Pod logs, scale and eviction, then exec and port-forward.
-3. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
-4. One cache shared by several controllers, as in Go's `Manager`.
+1. Pod logs, scale and eviction, then exec and port-forward.
+2. CRD YAML generated from Blood types (kube-rs `CustomResource` derive).
+3. One cache shared by several controllers, as in Go's `Manager`.
+4. Connection reuse.
 5. Leader election proved with Blood's `verify` model checker.
 
 ## Licence
