@@ -14,6 +14,8 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check
-      - run: blood test
+      - run: blood test --skip-tag slow
+      # A proof with a lot to go through.
+      - run: blood test --release --tag slow
       - run: blood build demo_local.main -o ./demo-local-bin
       - run: blood build sync_operator.main -o ./sync-operator-bin
