@@ -1,0 +1,67 @@
+# The operator with its admission webhooks, in place of operator.yaml. It needs a Secret called
+# `site-operator-tls` with a certificate for `site-operator.default.svc`, and its authority in place of
+# CA_BUNDLE below, in base64. hooks-e2e.sh makes both. In real use, let cert-manager do it: a Certificate
+# makes the Secret, and the annotation `cert-manager.io/inject-ca-from` fills in `caBundle`.
+apiVersion: v1
+kind: Service
+metadata: {name: site-operator, namespace: default}
+spec:
+  selector: {app: site-operator}
+  ports: [{port: 443, targetPort: 9443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: site-operator, namespace: default}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: site-operator}}
+  template:
+    metadata: {labels: {app: site-operator}}
+    spec:
+      serviceAccountName: kube-demo
+      containers:
+        - name: operator
+          image: kube-demo
+          imagePullPolicy: IfNotPresent
+          args: [operator, hooks]
+          ports: [{name: hooks, containerPort: 9443}]
+          readinessProbe: {tcpSocket: {port: hooks}, periodSeconds: 5}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes: [{name: tls, secret: {secretName: site-operator-tls}}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: {name: site-operator}
+webhooks:
+  - name: lowercase.example.com
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: 5
+    failurePolicy: Fail
+    clientConfig: {service: {namespace: default, name: site-operator, path: /lowercase}, caBundle: CA_BUNDLE}
+    rules:
+      - {apiGroups: [example.com], apiVersions: [v1], resources: [sites], operations: [CREATE, UPDATE]}
+    # Its rights only cover this namespace.
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: default}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: {name: site-operator}
+webhooks:
+  - name: unique.example.com
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: 5
+    failurePolicy: Fail
+    clientConfig: {service: {namespace: default, name: site-operator, path: /unique}, caBundle: CA_BUNDLE}
+    rules:
+      - {apiGroups: [example.com], apiVersions: [v1], resources: [sites], operations: [CREATE, UPDATE]}
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: default}}

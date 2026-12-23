@@ -21,6 +21,7 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 | informer | `follow` | [`follow.blood`](follow.blood) |
 | Prometheus metrics | `Metrics` | [`metrics.blood`](metrics.blood) |
 | `healthz`, metrics server | `serve(e, .Some(8080))` | [`endpoints.blood`](endpoints.blood) |
+| admission webhooks, `admission.Handler` | `Admission`, `serve_hooked` | [`admission.blood`](admission.blood) |
 | client QPS and burst | `Limited` | [`limit.blood`](limit.blood) |
 | lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
 | shared informer factory | `SharedCache` | [`shared.blood`](shared.blood) |
@@ -103,6 +104,33 @@ provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.L
   `Metrics.Null` to keep none.
 - `Limited(per_second, burst, retries)` spaces calls out, waits when the server is busy, and retries reads whose
   connection failed. Keep the election outside it.
+
+## Admission webhooks
+
+Kubernetes can ask your program before it saves an object. Write your rules as a layer:
+
+```rust
+layer Rules: kube.runtime.Admission {
+    fn decide(ask: kube.runtime.Ask) -> kube.runtime.Decision {
+        let site = try { ask.read<Site>()? } catch { e => return .Deny(e.describe()) }
+        if site.spec.host == "example.com" { return .Deny("pick a real host") }
+        site.spec.host = std.text.ascii_lower_str(site.spec.host)
+        try { ask.change(site)? } catch { e => .Deny(e.describe()) }
+    }
+}
+```
+
+The decisions are `.Allow`, `.Deny`, `.Warn` and `.Change`. `ask.change` sends only what you changed, so fields your
+type doesn't know about stay. Provide the layer around `serve_hooked(election, port, .Some(Hooks {}), work)`, which
+answers on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
+
+- Every copy answers, not only the leader.
+- A renewed certificate is picked up within about ten seconds of the files changing. The server restarts to use it, so a
+  question that arrives at that moment can fail. RSA, P-256, P-384 and Ed25519 keys work.
+- Each copy answers one question at a time.
+- [`examples/site`](../../examples/site/) has two webhooks, the configuration for them, and a script that tries them.
+
+Use limits in the CRD (`@kube.Schema`) where they will do. Those work even when your program is down.
 
 ## Testing
 

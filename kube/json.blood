@@ -169,3 +169,52 @@ priv fn selected(v: std.json.Value, label: str, field: str) -> bool {
     }
     true
 }
+
+/// What to change in `before` to get `after`, as a merge patch.
+priv fn merge_diff(before: std.json.Value, after: std.json.Value) -> std.json.Value {
+    if !before.is_object() || !after.is_object() { return after.clone() }
+    let out = empty_object()
+    for k in keys_of(after) {
+        let new = field_of(after, k) ?? .Null
+        match field_of(before, k) {
+            .Some(old) => if !same(old, new) { out = with(out, k, merge_diff(old, new)) },
+            .None => out = with(out, k, new),
+        }
+    }
+    for k in keys_of(before) { if field_of(after, k).is_none() { out = with(out, k, .Null) } }
+    out
+}
+
+/// `whole`, with the changes that turn `before` into `after`. The two are `whole` as some type sees
+/// it, so what the type doesn't know about stays.
+pub fn changed_like(whole: str, before: str, after: str) -> str fails { Error } {
+    merged(decode<std.json.Value>(whole)?, merge_diff(decode<std.json.Value>(before)?, decode<std.json.Value>(after)?)).encode()
+}
+
+/// An RFC 6902 patch from one object to another.
+pub fn json_patch(from: str, to: str) -> str {
+    let steps: Vec<str> = []
+    let a = std.json.decode<std.json.Value>(from) ?? std.json.Value.Null
+    let b = std.json.decode<std.json.Value>(to) ?? std.json.Value.Null
+    patch_steps(a, b, "", mut steps)
+    "[${std.text.join(steps, ",")}]"
+}
+
+priv fn patch_steps(a: std.json.Value, b: std.json.Value, path: str, mut steps: Vec<str>) {
+    if !a.is_object() || !b.is_object() {
+        if !same(a, b) { steps.push("{\"op\":\"replace\",\"path\":${std.json.encode(path)},\"value\":${b.encode()}}") }
+        return
+    }
+    for k in keys_of(b) {
+        // RFC 6901 escapes these two.
+        let at = "$path/${k.replace("~", "~0").replace("/", "~1")}"
+        let new = field_of(b, k) ?? .Null
+        match field_of(a, k) {
+            .Some(old) => patch_steps(old, new, at, mut steps),
+            .None => steps.push("{\"op\":\"add\",\"path\":${std.json.encode(at)},\"value\":${new.encode()}}"),
+        }
+    }
+    for k in keys_of(a) {
+        if field_of(b, k).is_none() { steps.push("{\"op\":\"remove\",\"path\":${std.json.encode("$path/${k.replace("~", "~0").replace("/", "~1")}")}}") }
+    }
+}
