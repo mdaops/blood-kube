@@ -10,3 +10,4 @@
 /demo-local-bin
 /sync-operator-bin
 /sync-operator
+*.log
