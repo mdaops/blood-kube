@@ -164,7 +164,7 @@ pub struct CrdVersion {
     pub stored: bool = false,
 }
 
-/// Where Kubernetes sends objects to be converted: the Service in front of `serve_hooked`.
+/// Where Kubernetes sends objects to be converted: the Service in front of `serve_with_webhooks`.
 pub struct Converter {
     pub ns: str,
     pub service: str,

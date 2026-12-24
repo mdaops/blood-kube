@@ -1,6 +1,6 @@
-# The operator with its admission webhooks, in place of operator.yaml. It needs a Secret called
+# The operator with its webhooks, in place of operator.yaml. It needs a Secret called
 # `site-operator-tls` with a certificate for `site-operator.default.svc`, and its authority in place of
-# CA_BUNDLE below, in base64. hooks-e2e.sh makes both. In real use, let cert-manager do it: a Certificate
+# CA_BUNDLE below, in base64. webhooks-e2e.sh makes both. In real use, let cert-manager do it: a Certificate
 # makes the Secret, and the annotation `cert-manager.io/inject-ca-from` fills in `caBundle`.
 apiVersion: v1
 kind: Service
@@ -23,9 +23,9 @@ spec:
         - name: operator
           image: kube-demo
           imagePullPolicy: IfNotPresent
-          args: [operator, hooks]
-          ports: [{name: hooks, containerPort: 9443}]
-          readinessProbe: {tcpSocket: {port: hooks}, periodSeconds: 5}
+          args: [operator, webhooks]
+          ports: [{name: webhooks, containerPort: 9443}]
+          readinessProbe: {tcpSocket: {port: webhooks}, periodSeconds: 5}
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
           resources:
             requests: {cpu: 20m, memory: 32Mi}

@@ -1,19 +1,21 @@
-/// Admission webhooks: Kubernetes asks before it saves an object, and the answer can refuse it or
-/// change it.
+/// Admission webhooks: Kubernetes sends a request before it saves an object, and the response can deny it
+/// or change it. The names follow Kubernetes' `AdmissionReview`, as do those of `controller-runtime` and
+/// kube-rs.
 ///
 /// Prefer limits in the CRD (`@kube.Schema`) where they will do: those work even when this program
 /// is down.
 namespace kube.runtime
 
-/// Your rules. Write a layer for it, and hand it to `serve_hooked`.
+/// Handles admission requests, like Go's `admission.Handler`. Write a layer for it, and provide it around
+/// `serve_with_webhooks`.
 ///
-/// Kubernetes asks every copy of the program, not only the leader. Several questions are answered at
-/// once, and Kubernetes gives up on one after 10 seconds or less, so be quick. The answer mustn't change
-/// anything else: the object may still be refused by someone after you.
+/// Every copy of the program gets requests, not only the leader. Several are handled at once, and
+/// Kubernetes gives up on one after 10 seconds or less, so be quick. Handling one mustn't change anything
+/// else: the object may still be denied by someone after you.
 pub shareable service Admission {
-    fn decide(ask: Ask) -> Decision;
+    fn handle(req: AdmissionRequest) -> AdmissionResponse;
     /// Turns an object into another version of its type, such as `example.com/v2`. Only for a CRD with
-    /// several versions and a `kube.Converter`, whose questions come to `/convert`. See `kube.converted`.
+    /// several versions and a `kube.Converter`, whose requests come to `/convert`. See `kube.converted`.
     ///
     /// Kubernetes needs this to read and list objects too, so if it fails, those fail.
     fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } {
@@ -22,15 +24,15 @@ pub shareable service Admission {
 }
 
 /// Allows everything.
-pub layer Admission.None: Admission { fn decide(_ask: Ask) -> Decision { .Allow } }
+pub layer Admission.None: Admission { fn handle(_req: AdmissionRequest) -> AdmissionResponse { .Allowed } }
 
 @derive(Copy, Eq)
 pub enum Operation { Create, Update, Delete, Connect }
 
-pub struct Ask {
-    /// The last part of the URL in the webhook's configuration, such as `sites` for `/sites`. Lets one
-    /// program answer several.
-    pub hook: str,
+pub struct AdmissionRequest {
+    /// The path in the webhook's configuration, such as `/validate-site`. Lets one program have several
+    /// webhooks.
+    pub path: str,
     pub operation: Operation,
     pub kind: str,
     /// Empty for a cluster-scoped type.
@@ -40,44 +42,50 @@ pub struct Ask {
     /// As it would be saved. `.None` for a delete.
     pub object: Option<kube.Dynamic>,
     /// As it is now, for an update or a delete.
-    pub old: Option<kube.Dynamic>,
-    /// Who is asking, such as `system:serviceaccount:default:builder`.
-    pub user: str,
-    pub groups: Vec<str>,
-    /// Nothing will be saved, whatever the answer.
+    pub old_object: Option<kube.Dynamic>,
+    /// Who wants to save it.
+    pub user_info: UserInfo,
+    /// Nothing will be saved, whatever the response.
     pub dry_run: bool,
 }
 
-pub enum Decision {
-    Allow,
+@derive(std.Json, Eq)
+pub struct UserInfo {
+    /// Such as `system:serviceaccount:default:builder`.
+    pub username: str = "",
+    pub groups: Vec<str> = [],
+}
+
+pub enum AdmissionResponse {
+    Allowed,
     /// Allow it, and have `kubectl` show these.
     Warn { warnings: Vec<str> },
-    /// Refuse it, and say why. The person sees this.
-    Deny { why: str },
-    /// Save this instead. Only a MutatingWebhookConfiguration may. Make it with `Ask.change`.
-    Change { object: kube.Dynamic },
+    /// Refuse it. The person sees the message.
+    Denied { message: str },
+    /// Save this instead. Only a MutatingWebhookConfiguration may. Make it with `AdmissionRequest.patched`.
+    Patched { object: kube.Dynamic },
 }
 
 /// The object as a type you name, or a failure if there's none.
-pub fn Ask.read<T: std.Json>(ask: Ask) -> T fails { kube.Error } {
-    let .Some(x) = ask.object else { fail .Invalid { detail: "a delete has no new object" } }
+pub fn AdmissionRequest.read<T: std.Json>(req: AdmissionRequest) -> T fails { kube.Error } {
+    let .Some(x) = req.object else { fail .Invalid { detail: "a delete has no new object" } }
     x.read<T>()?
 }
 
-/// Saves `after` instead of the object asked about. Only what differs from `Ask.read` changes, so
-/// fields that `T` doesn't know about stay as they are.
-pub fn Ask.change<T: std.Json>(ask: Ask, after: T) -> Decision fails { kube.Error } {
-    let .Some(x) = ask.object else { fail .Invalid { detail: "a delete has nothing to change" } }
-    .Change(kube.Dynamic { json: kube.changed_like(x.json, std.json.encode(x.read<T>()?), std.json.encode(after))? })
+/// Saves `after` instead of the object in the request. Only what differs from `AdmissionRequest.read`
+/// changes, so fields that `T` doesn't know about stay as they are.
+pub fn AdmissionRequest.patched<T: std.Json>(req: AdmissionRequest, after: T) -> AdmissionResponse fails { kube.Error } {
+    let .Some(x) = req.object else { fail .Invalid { detail: "a delete has nothing to change" } }
+    .Patched(kube.Dynamic { json: kube.changed_like(x.json, std.json.encode(x.read<T>()?), std.json.encode(after))? })
 }
 
-/// Where to answer, and with which certificate.
-pub struct Hooks {
+/// How to serve the webhooks, like Go's `webhook.Options`.
+pub struct WebhookOptions {
     pub port: u16 = 9443,
     /// A folder with `tls.crt` and `tls.key`, as in a Secret from cert-manager. They're read again when
     /// they change.
-    pub certificates: str = "/tls",
-    /// How many questions to answer at once. The rest wait their turn.
+    pub cert_dir: str = "/tls",
+    /// How many requests to handle at once. The rest wait their turn.
     pub workers: u64 = 8,
 }
 
@@ -91,43 +99,40 @@ priv struct ReviewRequest {
     name: str = "",
     @std.Json(rename: "namespace") ns: str = "",
     operation: str,
-    @std.Json(rename: "userInfo") user: ReviewUser = ReviewUser {},
+    @std.Json(rename: "userInfo") user_info: UserInfo = UserInfo {},
     @std.Json(raw: true) object: str = "null",
-    @std.Json(raw: true, rename: "oldObject") old: str = "null",
+    @std.Json(raw: true, rename: "oldObject") old_object: str = "null",
     @std.Json(rename: "dryRun") dry_run: bool = false,
 }
 
 @derive(std.Json)
 priv struct ReviewKind { kind: str = "" }
 
-@derive(std.Json)
-priv struct ReviewUser { username: str = "", groups: Vec<str> = [] }
-
 priv fn some_object(json: str) -> Option<kube.Dynamic> { if json.trim() == "null" { .None } else { .Some(kube.Dynamic { json: json.clone() }) } }
 
-/// The answer to a question from Kubernetes, as JSON, or `.None` if it isn't one, which deserves a 400.
-/// For answering with a web server of your own: `serve_hooked` does all of it for you.
+/// Handles one AdmissionReview or ConversionReview, and returns it with its response, as JSON. `.None` if
+/// `body` isn't one, which deserves a 400. For use with a web server of your own: `serve_with_webhooks`
+/// does all of it for you.
 ///
-/// `hook` is the last part of the URL, and `body` is what was posted there. Conversions come to `convert`.
-pub fn answer_question(hook: str, body: str) -> Option<str> needs { Admission } {
-    if hook == "convert" { convert_all(body) } else { review(hook, body) }
+/// `path` is where it was posted. Conversions come to `/convert`.
+pub fn handle_review(path: str, body: str) -> Option<str> needs { Admission } {
+    if path == "/convert" { handle_conversion(body) } else { handle_admission(path, body) }
 }
 
-/// Answers one AdmissionReview. `.None` if the body isn't one.
-priv fn review(hook: str, body: str) -> Option<str> needs { Admission } {
+priv fn handle_admission(path: str, body: str) -> Option<str> needs { Admission } {
     let r: Review = try { kube.Dynamic { json: body.clone() }.read<Review>()? } catch { _ => return .None }
     let q = r.request
     let operation: Operation = match q.operation { "CREATE" => .Create, "UPDATE" => .Update, "DELETE" => .Delete, "CONNECT" => .Connect, _ => return .None }
-    let ask = Ask {
-        hook: hook.clone(), operation, kind: q.kind.kind.clone(), ns: q.ns.clone(), name: q.name.clone(), object: some_object(q.object), old: some_object(q.old),
-        user: q.user.username.clone(), groups: q.user.groups.clone(), dry_run: q.dry_run,
+    let req = AdmissionRequest {
+        path: path.clone(), operation, kind: q.kind.kind.clone(), ns: q.ns.clone(), name: q.name.clone(), object: some_object(q.object), old_object: some_object(q.old_object),
+        user_info: q.user_info.clone(), dry_run: q.dry_run,
     }
     let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":${std.json.encode(q.uid)}"
-    .Some(match Admission.decide(ask) {
-        .Allow => "$start,\"allowed\":true}}",
+    .Some(match Admission.handle(req) {
+        .Allowed => "$start,\"allowed\":true}}",
         .Warn { warnings } => "$start,\"allowed\":true,\"warnings\":${std.json.encode(warnings)}}}",
-        .Deny { why } => "$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":${std.json.encode(why)}}}}",
-        .Change { object } => {
+        .Denied { message } => "$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":${std.json.encode(message)}}}}",
+        .Patched { object } => {
             let patch = kube.json_patch(q.object, object.json)
             if patch == "[]" { "$start,\"allowed\":true}}" } else {
                 "$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"${std.enc.base64_str(patch, .Standard)}\"}}"
@@ -142,8 +147,7 @@ priv struct ConversionReview { request: ConversionRequest }
 @derive(std.Json)
 priv struct ConversionRequest { uid: str, @std.Json(rename: "desiredAPIVersion") to: str, objects: Vec<kube.Dynamic> = [] }
 
-/// Answers one ConversionReview. `.None` if the body isn't one.
-priv fn convert_all(body: str) -> Option<str> needs { Admission } {
+priv fn handle_conversion(body: str) -> Option<str> needs { Admission } {
     let r: ConversionReview = try { std.json.decode<ConversionReview>(body)? } catch { _ => return .None }
     let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":${std.json.encode(r.request.uid)}"
     let out: Vec<str> = []
@@ -160,19 +164,19 @@ priv fn convert_all(body: str) -> Option<str> needs { Admission } {
 /// Reviews carry the object twice, and one can be a megabyte and a half.
 priv const REVIEW_MAX: u64 = 8_388_608
 
-/// Sends each question to a worker, so a slow one doesn't hold up the rest.
-priv layer HookPages: http.Exchange {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, "/{hook}", 0, .Worker { max_bytes: .Some(REVIEW_MAX) })? }
+/// Sends each request to a worker, so a slow one doesn't hold up the rest.
+priv layer WebhookPages: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, "/{path}", 0, .Worker { max_bytes: .Some(REVIEW_MAX) })? }
     /// Only what no route matches gets here.
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(http.unmatched_response(req) ?? http.Response.status(500))
     }
 }
 
-priv layer HookWorker: http.WorkerHandler needs { Admission } {
+priv layer WebhookWorker: http.WorkerHandler needs { Admission } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-        .Reply(match answer_question(req.param(0) ?? "", body) {
+        .Reply(match handle_review("/${req.param(0) ?? ""}", body) {
             .Some(text) => http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text) },
             .None => http.Response.status(400),
         })
@@ -180,11 +184,11 @@ priv layer HookWorker: http.WorkerHandler needs { Admission } {
 }
 
 /// How long a server goes on with the connections it has after another has taken over. Stopping drops
-/// those that haven't asked anything yet, so give them time to.
+/// those that haven't sent a request yet, so give them time to.
 priv const FAREWELL_MS: u64 = 5_000
 
 /// Stops server number `mine` when we're cancelled, or a while after another has taken over.
-priv layer HookTicker(mine: u64, relay: Relay): http.Ticker needs { std.tasks.Tasks } {
+priv layer WebhookTicker(mine: u64, relay: Relay): http.Ticker needs { std.tasks.Tasks } {
     let until: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn on_tick(now_ms: u64) -> http.TickAction {
@@ -227,7 +231,7 @@ priv layer SharedListener(listener: i32, mine: u64, relay: Relay): std.sys.Net n
 
 /// Fails as if nobody were waiting to connect, once another server has taken over.
 priv fn taken_over(mine: u64, relay: Relay) fails { std.sys.IoError } {
-    if relay.latest.load(.Acquire) != mine { fail std.sys.io(std.sys.IoKind.WouldBlock, "another server answers now") }
+    if relay.latest.load(.Acquire) != mine { fail std.sys.io(std.sys.IoKind.WouldBlock, "another server has taken over") }
 }
 
 priv fn read_pair(folder: str) -> (str, str) needs { std.sys.Fs } fails { kube.Error } {
@@ -242,15 +246,15 @@ priv fn is_pair(pair: (str, str)) -> bool { try { server_with(pair)?.close(); tr
 priv fn server_with(pair: (str, str)) -> tls.TlsServer fails { kube.Error } {
     try {
         let id = tls.ServerIdentity.from_pem(pair.0, pair.1, [])?
-        // Kubernetes may ask for any of the Service's names.
+        // Kubernetes may use any of the Service's names.
         tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
     } catch { _ => fail kube.Error.Invalid { detail: "tls.crt and tls.key aren't a certificate and its key" } }
 }
 
-pub bundle Hooked = { Admission, std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log }
+pub bundle WebhookUses = { Admission, std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log }
 
-/// Answers Kubernetes' questions until cancelled. `serve_hooked` does this for you.
-pub fn answer_hooks(h: Hooks) needs { Hooked } fails { kube.Error } { answer_hooks_until_renewed(h, 10_000, FAREWELL_MS)? }
+/// Serves the webhooks until cancelled. `serve_with_webhooks` does this for you.
+pub fn serve_webhooks(h: WebhookOptions) needs { WebhookUses } fails { kube.Error } { serve_webhooks_until_renewed(h, 10_000, FAREWELL_MS)? }
 
 /// How the servers and the task that looks after them talk.
 priv struct Relay {
@@ -259,7 +263,7 @@ priv struct Relay {
     /// The number of the server that takes new connections.
     latest: std.sync.Atomic<u64>,
     farewell_ms: u64,
-    /// Servers that are about to answer.
+    /// Servers that are about to start.
     up: std.sync.Channel<http.ServerHandle>,
     failed: std.sync.Channel<kube.Error>,
 }
@@ -273,10 +277,10 @@ priv fn end_relay(move r: Relay) {
 
 /// Looks for a new certificate every `every_ms`. A server can't change its certificate, so when there's
 /// a new one, another server starts on the same listener before the old one stops.
-priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64, farewell_ms: u64) needs { Hooked } fails { kube.Error } {
-    let pair = read_pair(h.certificates)?
+priv fn serve_webhooks_until_renewed(h: WebhookOptions, every_ms: u64, farewell_ms: u64) needs { WebhookUses } fails { kube.Error } {
+    let pair = read_pair(h.cert_dir)?
     let listener = try { http.listen_on(http.ANY_ADDR, h.port)? } catch {
-        _ => fail kube.Error.Invalid { detail: "can't answer webhooks on port ${h.port}: is something else using it?" },
+        _ => fail kube.Error.Invalid { detail: "can't serve webhooks on port ${h.port}: is something else using it?" },
     }
     defer std.sys.Net.close_quiet(move listener)
     let raw = listener.borrow().raw_fd()
@@ -295,14 +299,14 @@ priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64, farewell_ms: u64) ne
                 if relay.failed.try_recv() is .Ok(e) { now.shutdown(); http.ServerHandle.release(move now); fail e }
                 if std.sys.Clock.now() < looked + every_ms * 1_000_000 { continue }
                 looked = std.sys.Clock.now()
-                let new = read_pair(h.certificates) ?? pair.clone()
+                let new = read_pair(h.cert_dir) ?? pair.clone()
                 if new.0 == pair.0 || !is_pair(new) { continue }
                 number += 1
                 let _ = relay.pairs.send((number, new.clone()))
                 servers.push_linear(fork { serve_pair(h, raw, relay) })
                 // If it doesn't come up, the old one goes on, and we try again next time.
                 let next = try { next_up(relay)? } catch { e => { std.Log.warn("the webhooks' new certificate: ${e.describe()}"); continue } }
-                // From here on the old one takes no more connections, and `HookTicker` ends it in a while.
+                // From here on the old one takes no more connections, and `WebhookTicker` ends it in a while.
                 relay.latest.store(number, .Release)
                 http.ServerHandle.release(std.mem.replace(mut now, move next))
                 pair = new
@@ -317,7 +321,7 @@ priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64, farewell_ms: u64) ne
     if end is .Err(e) { fail e.clone() }
 }
 
-/// Waits for the server that was started last to answer.
+/// Waits for the server that was started last to be ready.
 priv fn next_up(relay: Relay) -> http.ServerHandle needs { std.tasks.Tasks } fails { kube.Error } {
     // Ten seconds is plenty.
     for _ in 0..1_000 {
@@ -332,8 +336,8 @@ priv fn next_up(relay: Relay) -> http.ServerHandle needs { std.tasks.Tasks } fai
     fail .Invalid { detail: "the webhook server didn't start" }
 }
 
-/// Answers with one certificate until it's told to stop, then finishes what it has begun.
-priv fn serve_pair(h: Hooks, listener: i32, relay: Relay) needs { Hooked } {
+/// Serves with one certificate until it's told to stop, then finishes what it has begun.
+priv fn serve_pair(h: WebhookOptions, listener: i32, relay: Relay) needs { WebhookUses } {
     let end: Result<(), kube.Error> = try {
         let (mine, pair): (u64, (str, str)) = relay.pairs.recv() ?? (0, ("", ""))
         // During a change two servers have workers, so leave room for both.
@@ -351,10 +355,10 @@ priv fn serve_pair(h: Hooks, listener: i32, relay: Relay) needs { Hooked } {
     if end is .Err(e) { let _ = relay.failed.send(e.clone()) }
 }
 
-priv fn run_server(pool: http.WorkerPool, listener: i32, mine: u64, relay: Relay, move server: http.BoundServer, move side: tls.TlsServer) needs { Hooked } fails { kube.Error } {
+priv fn run_server(pool: http.WorkerPool, listener: i32, mine: u64, relay: Relay, move server: http.BoundServer, move side: tls.TlsServer) needs { WebhookUses } fails { kube.Error } {
     let ran: Result<(), kube.Error> = provide { http.SseHub.None } { scope {
-        let working = fork { provide { HookWorker } { pool.run() } }
-        let ran: Result<(), kube.Error> = provide { SharedListener(listener, mine, relay), HookPages, HookTicker(mine, relay), http.WorkerLane.FromPool(pool), http.PipeLane.None } {
+        let working = fork { provide { WebhookWorker } { pool.run() } }
+        let ran: Result<(), kube.Error> = provide { SharedListener(listener, mine, relay), WebhookPages, WebhookTicker(mine, relay), http.WorkerLane.FromPool(pool), http.PipeLane.None } {
             try { server.run_tls(move side)?; .Ok(()) } catch { _ => .Err(kube.Error.Invalid { detail: "the webhook server failed" }) }
         }
         pool.close()

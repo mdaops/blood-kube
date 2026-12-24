@@ -3,7 +3,7 @@
 # load it first, into a test cluster such as one from `kind create cluster`:
 #
 #     docker build -f examples/site/deploy/Dockerfile -t kube-demo . && kind load docker-image kube-demo
-#     sh examples/site/hooks-e2e.sh
+#     sh examples/site/webhooks-e2e.sh
 #
 # It needs `openssl` for a certificate. It works in the namespace `default`, and cleans up after itself.
 set -eu
@@ -50,7 +50,7 @@ certificate first ec "-pkeyopt ec_paramgen_curve:P-256"
 kubectl apply -f examples/site/deploy/site-crd-versions.json -f examples/site/deploy/rbac.yaml >/dev/null
 kubectl wait --for=condition=Established crd/sites.example.com --timeout=30s >/dev/null
 trust
-sed "s/CA_BUNDLE/$(base64 <"$dir/ca.crt" | tr -d '\n')/" examples/site/deploy/hooks.yaml | kubectl apply -f - >/dev/null
+sed "s/CA_BUNDLE/$(base64 <"$dir/ca.crt" | tr -d '\n')/" examples/site/deploy/webhooks.yaml | kubectl apply -f - >/dev/null
 kubectl rollout status deployment/site-operator --timeout=90s >/dev/null
 echo "ok    both copies answer"
 
