@@ -11,29 +11,29 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
         let args = std.os.args()
         if args.get_cloned(0) == .Some("crd") {
-            let text = if args.get_cloned(1) == .Some("versions") { demo.old.both_crd() ?? "" } else { demo.site_crd() }
-            std.sys.Stdio.write_out("$text\n") ?? ()
+            let crd = if args.get_cloned(1) == .Some("versions") { demo.v1alpha1.multi_version_crd() ?? "" } else { demo.site_crd() }
+            std.sys.Stdio.write_out("$crd\n") ?? ()
             return 0
         }
-        let context = option(args, "--context")
+        let context = flag(args, "--context")
         try {
-            let c = kubeconfig.load(context)?
-            let ns = option(args, "--namespace") ?? c.ns
-            provide { kubeconfig.Server(c.clone()) } {
+            let connection = kubeconfig.load(context)?
+            let ns = flag(args, "--namespace") ?? connection.ns
+            provide { kubeconfig.Server(connection.clone()) } {
                 match args.get_cloned(0) ?? "" {
                     "scenario" => {
-                        let text = std.text.join(demo.everything(ns)?, "\n")
-                        std.sys.Stdio.write_out("$text\n") ?? ()
+                        let output = std.text.join(demo.run_scenario(ns)?, "\n")
+                        std.sys.Stdio.write_out("$output\n") ?? ()
                     },
-                    "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null, kube.runtime.Admission.None } { demo.operate(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local", .None)? },
-                    "pods" => for line in pods(ns)? { std.sys.Stdio.write_out("$line\n") ?? () },
+                    "operator" => provide { kube.runtime.LogToStderr, demo.operator.Dns.DryRun, kube.runtime.Metrics.Null, kube.runtime.Admission.None } { demo.run_operator(ns, std.sys.Env.var("DEMO_OPERATOR") ?? "local", .None)? },
+                    "pods" => for line in exercise_pods(ns)? { std.sys.Stdio.write_out("$line\n") ?? () },
                     _ => fail kube.Error.Invalid { detail: "usage: demo-local scenario|operator|pods [--context NAME] [--namespace NAME]" },
                 }
             }
             0
         } catch {
-            e => {
-                std.sys.Stdio.eprintln("demo-local: ${e.describe()}")
+            err => {
+                std.sys.Stdio.eprintln("demo-local: ${err.describe()}")
                 1
             },
         }
@@ -41,31 +41,31 @@ pub fn main() -> u8 {
 }
 
 /// Scales, restarts and evicts the Deployment `talk`, and reads the logs of its pods.
-priv fn pods(ns: str) -> Vec<str> needs { kube.Server, std.sys.Clock } fails { kube.Error } {
-    let out: Vec<str> = []
-    let talk: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
-    let all: kube.Api<kube.core.v1.Pod> = kube.Api.namespaced(ns)
-    let before = talk.get_scale("talk")?
-    out.push("copies: ${before.spec.replicas}")
-    let mine = all.list_all(kube.ListOptions { label_selector: before.status.selector.clone(), ..std.Default.default() })?.items
-    if mine.is_empty() { fail .Invalid { detail: "talk has no pods" } }
-    let name = mine[0].metadata.name.clone()
-    out.push("last line: ${all.logs(name, kube.LogOptions { tail: .Some(1) })?.trim()}")
-    let heard: u64 = 0
-    let end = all.log_stream(name, kube.LogOptions { tail: .Some(0) }) { line =>
-        if line == "tick" { heard += 1 }
-        heard < 3
+priv fn exercise_pods(ns: str) -> Vec<str> needs { kube.Server, std.sys.Clock } fails { kube.Error } {
+    let lines: Vec<str> = []
+    let deployments: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
+    let pods: kube.Api<kube.core.v1.Pod> = kube.Api.namespaced(ns)
+    let scale = deployments.get_scale("talk")?
+    lines.push("copies: ${scale.spec.replicas}")
+    let items = pods.list_all(kube.ListOptions { label_selector: scale.status.selector.clone(), ..std.Default.default() })?.items
+    if items.is_empty() { fail .Invalid { detail: "talk has no pods" } }
+    let pod_name = items[0].metadata.name.clone()
+    lines.push("last line: ${pods.logs(pod_name, kube.LogOptions { tail: .Some(1) })?.trim()}")
+    let ticks: u64 = 0
+    let result = pods.log_stream(pod_name, kube.LogOptions { tail: .Some(0) }) { line =>
+        if line == "tick" { ticks += 1 }
+        ticks < 3
     }?
-    out.push("followed: $heard, ${if end == .Stopped { "stopped" } else { "closed" }}")
-    all.evict(name)?
-    let left = all.get_opt(name)?
-    out.push("evicted: ${match left { .Some(p) => p.metadata.is_deleting(), .None => true }}")
-    out.push("asked for: ${talk.set_scale("talk", 2)?.spec.replicas}")
-    let _ = talk.restart("talk")?
-    out
+    lines.push("followed: $ticks, ${if result == .Stopped { "stopped" } else { "closed" }}")
+    pods.evict(pod_name)?
+    let pod = pods.get_opt(pod_name)?
+    lines.push("evicted: ${match pod { .Some(found) => found.metadata.is_deleting(), .None => true }}")
+    lines.push("asked for: ${deployments.set_scale("talk", 2)?.spec.replicas}")
+    let _ = deployments.restart("talk")?
+    lines
 }
 
-priv fn option(args: Vec<str>, name: str) -> Option<str> {
+priv fn flag(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() { if args[i] == name { return args.get_cloned(i + 1) } }
     .None
 }

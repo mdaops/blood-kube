@@ -1,0 +1,43 @@
+/// The operator's settings, and which namespaces get a copy. Nothing here touches the cluster.
+namespace sync_operator
+
+/// What the person running the operator allows.
+pub struct Config {
+    /// Namespaces that may share things, as patterns.
+    pub sources: Vec<str>,
+}
+
+/// Reads a list such as `team-a, web-*`. A `*` may only end a pattern. `.None` if any part of the
+/// list isn't a pattern, because half a list would remove copies that should stay.
+pub fn parse_patterns(text: str) -> Option<Vec<str>> {
+    let patterns: Vec<str> = []
+    for part in text.split(",") {
+        let pattern = part.trim()
+        if pattern.is_empty() { continue }
+        let prefix = if pattern.ends_with("*") { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }
+        // Slicing needs whole characters, and every allowed one is a single byte.
+        if !prefix.is_ascii() { return .None }
+        for i in 0..prefix.len() {
+            if !"abcdefghijklmnopqrstuvwxyz0123456789-".contains(prefix[i..i + 1]) { return .None }
+        }
+        patterns.push(pattern.clone())
+    }
+    .Some(patterns)
+}
+
+pub fn matches_any(patterns: Vec<str>, name: str) -> bool {
+    for pattern in patterns {
+        if pattern == name || (pattern.ends_with("*") && name.starts_with(pattern[0..pattern.len() - 1])) { return true }
+    }
+    false
+}
+
+/// Kubernetes keeps names that start with `kube-` for itself.
+pub fn is_reserved(ns: str) -> bool { ns.starts_with("kube-") }
+
+pub fn is_allowed_source(config: Config, ns: str) -> bool { matches_any(config.sources, ns) }
+
+/// Which of these namespaces should have a copy of something in `source_ns`.
+pub fn target_namespaces(patterns: Vec<str>, source_ns: str, namespaces: Vec<str>) -> Vec<str> {
+    namespaces.filter { ns => ns != source_ns && !is_reserved(ns) && matches_any(patterns, ns) }
+}

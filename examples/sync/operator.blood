@@ -9,15 +9,15 @@
 /// namespace that starts with `kube-`.
 namespace sync_operator
 
-pub const SHARE: str = "sync.example.com/share"
+pub const SHARE_LABEL: str = "sync.example.com/share"
 
-pub const TO: str = "sync.example.com/to"
+pub const TARGETS_ANNOTATION: str = "sync.example.com/to"
 
 /// On a copy: a code for its original, because a label can't hold a full name.
-pub const COPY_OF: str = "sync.example.com/copy-of"
+pub const COPY_OF_LABEL: str = "sync.example.com/copy-of"
 
 /// On a copy: its original, as `namespace/name`.
-pub const FROM: str = "sync.example.com/from"
+pub const SOURCE_ANNOTATION: str = "sync.example.com/from"
 
 /// One original with many slow namespaces shouldn't hold up the others.
 priv const MAX_CONCURRENT_RECONCILES: u64 = 4
@@ -25,192 +25,192 @@ priv const MAX_CONCURRENT_RECONCILES: u64 = 4
 pub bundle Uses = { kube.Server, kube.runtime.Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
 
 /// A type we can copy.
-pub trait Shared {
+pub trait Syncable {
     /// Why this one must not be copied.
-    fn refused(x: Self) -> Option<str>;
+    fn unsupported_reason(obj: Self) -> Option<str>;
     /// Whether they hold the same thing. The metadata doesn't count.
-    fn same(x: Self, other: Self) -> bool;
-    /// Whether `x` can't be updated to match `other`, only replaced by a new object.
-    fn is_fixed(x: Self, other: Self) -> bool;
-    /// The contents of `x` under other metadata. Copies are never immutable, so they can follow.
-    fn filled(x: Self, metadata: kube.ObjectMeta) -> Self;
+    fn data_equals(obj: Self, other: Self) -> bool;
+    /// Whether `obj` can't be updated to match `other`, only replaced by a new object.
+    fn needs_recreate(obj: Self, other: Self) -> bool;
+    /// The contents of `obj` under other metadata. Copies are never immutable, so they can follow.
+    fn with_metadata(obj: Self, metadata: kube.ObjectMeta) -> Self;
 }
 
-impl Shared for kube.core.v1.Secret {
-    fn refused(x: kube.core.v1.Secret) -> Option<str> {
+impl Syncable for kube.core.v1.Secret {
+    fn unsupported_reason(obj: kube.core.v1.Secret) -> Option<str> {
         // These belong to one namespace: Kubernetes itself writes and deletes them.
-        let kind = x.type_ ?? ""
+        let kind = obj.type_ ?? ""
         if kind == "kubernetes.io/service-account-token" || kind == "bootstrap.kubernetes.io/token" { .Some("a $kind Secret can't be shared") } else { .None }
     }
-    fn same(x: kube.core.v1.Secret, other: kube.core.v1.Secret) -> bool { x.data == other.data && kind_of(x) == kind_of(other) }
-    fn is_fixed(x: kube.core.v1.Secret, other: kube.core.v1.Secret) -> bool { (x.immutable ?? false) || kind_of(x) != kind_of(other) }
-    fn filled(x: kube.core.v1.Secret, metadata: kube.ObjectMeta) -> kube.core.v1.Secret {
-        kube.core.v1.Secret { metadata: metadata.clone(), data: x.data.clone(), type_: x.type_.clone() }
+    fn data_equals(obj: kube.core.v1.Secret, other: kube.core.v1.Secret) -> bool { obj.data == other.data && secret_type(obj) == secret_type(other) }
+    fn needs_recreate(obj: kube.core.v1.Secret, other: kube.core.v1.Secret) -> bool { (obj.immutable ?? false) || secret_type(obj) != secret_type(other) }
+    fn with_metadata(obj: kube.core.v1.Secret, metadata: kube.ObjectMeta) -> kube.core.v1.Secret {
+        kube.core.v1.Secret { metadata: metadata.clone(), data: obj.data.clone(), type_: obj.type_.clone() }
     }
 }
 
-priv fn kind_of(s: kube.core.v1.Secret) -> str { s.type_.clone() ?? "Opaque" }
+priv fn secret_type(secret: kube.core.v1.Secret) -> str { secret.type_.clone() ?? "Opaque" }
 
-impl Shared for kube.core.v1.ConfigMap {
-    fn refused(_x: kube.core.v1.ConfigMap) -> Option<str> { .None }
-    fn same(x: kube.core.v1.ConfigMap, other: kube.core.v1.ConfigMap) -> bool { x.data == other.data && x.binary_data == other.binary_data }
-    fn is_fixed(x: kube.core.v1.ConfigMap, _other: kube.core.v1.ConfigMap) -> bool { x.immutable ?? false }
-    fn filled(x: kube.core.v1.ConfigMap, metadata: kube.ObjectMeta) -> kube.core.v1.ConfigMap {
-        kube.core.v1.ConfigMap { metadata: metadata.clone(), data: x.data.clone(), binary_data: x.binary_data.clone() }
+impl Syncable for kube.core.v1.ConfigMap {
+    fn unsupported_reason(_obj: kube.core.v1.ConfigMap) -> Option<str> { .None }
+    fn data_equals(obj: kube.core.v1.ConfigMap, other: kube.core.v1.ConfigMap) -> bool { obj.data == other.data && obj.binary_data == other.binary_data }
+    fn needs_recreate(obj: kube.core.v1.ConfigMap, _other: kube.core.v1.ConfigMap) -> bool { obj.immutable ?? false }
+    fn with_metadata(obj: kube.core.v1.ConfigMap, metadata: kube.ObjectMeta) -> kube.core.v1.ConfigMap {
+        kube.core.v1.ConfigMap { metadata: metadata.clone(), data: obj.data.clone(), binary_data: obj.binary_data.clone() }
     }
 }
 
 /// Shares both types until cancelled, or until one can't go on.
-pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
-    let shared = namespaces_kept()?
-    defer kube.runtime.SharedInformers.close(move shared)
-    let _ = std.tasks.all_n<(), kube.Error>(3, 3) { i =>
-        match i {
-            0 => try shared.watch(),
-            1 => try share<kube.core.v1.Secret>(rules, shared),
-            _ => try share<kube.core.v1.ConfigMap>(rules, shared),
+pub fn run(config: Config) needs { Uses } fails { kube.Error } {
+    let informers = namespace_informers()?
+    defer kube.runtime.SharedInformers.close(move informers)
+    let _ = std.tasks.all_n<(), kube.Error>(3, 3) { task =>
+        match task {
+            0 => try informers.watch(),
+            1 => try run_controller<kube.core.v1.Secret>(config, informers),
+            _ => try run_controller<kube.core.v1.ConfigMap>(config, informers),
         }
     }?
 }
 
 /// Both types need to know every namespace, so they share what they know.
-priv fn namespaces_kept() -> kube.runtime.SharedInformers fails { kube.Error } {
+priv fn namespace_informers() -> kube.runtime.SharedInformers fails { kube.Error } {
     kube.runtime.SharedInformers.open([kube.runtime.Informer { resource: kube.Resource.resource_type<kube.core.v1.Namespace>() }])?
 }
 
-priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules, shared: kube.runtime.SharedInformers) needs { Uses } fails { kube.Error } {
-    let all: kube.runtime.Workers<K> = kube.runtime.Workers.open_sharing(controller<K>(), shared)?
-    defer kube.runtime.Workers.close(move all)
-    let _ = std.tasks.all_n<(), kube.Error>(MAX_CONCURRENT_RECONCILES, MAX_CONCURRENT_RECONCILES) { i => try all.work(i) { req, cache => try reconcile<K>(rules, req, cache) } }?
+priv fn run_controller<K: Syncable + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(config: Config, informers: kube.runtime.SharedInformers) needs { Uses } fails { kube.Error } {
+    let workers: kube.runtime.Workers<K> = kube.runtime.Workers.open_sharing(build_controller<K>(), informers)?
+    defer kube.runtime.Workers.close(move workers)
+    let _ = std.tasks.all_n<(), kube.Error>(MAX_CONCURRENT_RECONCILES, MAX_CONCURRENT_RECONCILES) { worker => try workers.work(worker) { req, cache => try reconcile<K>(config, req, cache) } }?
 }
 
 /// Keeps the copies and the namespaces in memory, so a look that finds nothing to do costs nothing.
-priv fn controller<K: kube.Resource>() -> kube.runtime.Controller<K> {
-    let all: kube.Api<K> = kube.Api.all()
-    let copies = kube.runtime.Watch { resource: all.resource.clone(), selector: kube.runtime.Selector { labels: COPY_OF }, to: .Annotation(FROM), keep: true }
+priv fn build_controller<K: kube.Resource>() -> kube.runtime.Controller<K> {
+    let api: kube.Api<K> = kube.Api.all()
+    let copies = kube.runtime.Watch { resource: api.resource.clone(), selector: kube.runtime.Selector { labels: COPY_OF_LABEL }, to: .Annotation(SOURCE_ANNOTATION), keep: true }
     let namespaces = kube.runtime.Watch { resource: kube.Resource.resource_type<kube.core.v1.Namespace>(), to: .Everyone, keep: true }
-    kube.runtime.Controller { api: all, selector: kube.runtime.Selector { labels: "$SHARE=true" }, watches: [copies, namespaces] }
+    kube.runtime.Controller { api, selector: kube.runtime.Selector { labels: "$SHARE_LABEL=true" }, watches: [copies, namespaces] }
 }
 
-pub fn reconcile<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>(rules: Rules, req: kube.runtime.Request<K>, cache: kube.runtime.Cache) -> kube.runtime.Action
+pub fn reconcile<K: Syncable + kube.Resource + kube.Object + std.Json + std.Clone>(config: Config, req: kube.runtime.Request<K>, cache: kube.runtime.Cache) -> kube.runtime.Action
     needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
-    let all: kube.Api<K> = kube.Api.all()
-    let home = all.within(req.ns)
+    let api: kube.Api<K> = kube.Api.all()
+    let source_api = api.within(req.ns)
     let .Some(source) = req.object else {
-        if !may_share(rules, req.ns) { return .Done }
+        if !is_allowed_source(config, req.ns) { return .Done }
         // Copies are about to go, so ask the server: what we last saw could be out of date.
-        if home.get_opt(req.name)? is .Some(x) { if is_shared(x.metadata()) { return .RequeueAfter(std.time.seconds(1)) } }
-        for old in copies_of<K>(req.ns, req.name)? { remove(all, old)? }
+        if source_api.get_opt(req.name)? is .Some(current) { if is_shared(current.metadata()) { return .RequeueAfter(std.time.seconds(1)) } }
+        for copy in list_copies<K>(req.ns, req.name)? { delete_copy(api, copy)? }
         return .Done
     }
-    let m = source.metadata()
-    let to = patterns(m.annotations.lookup(TO) ?? "")
+    let meta = source.metadata()
+    let target_patterns = parse_patterns(meta.annotations.lookup(TARGETS_ANNOTATION) ?? "")
     // Something is wrong with the request, so change nothing until it's put right.
-    if problem(rules, source, to) is .Some(why) {
-        std.Log.warn("${all.resource.kind} ${m.ns}/${m.name}: $why")
-        kube.runtime.publish_event(all.resource, m, "sync-operator", true, "NotShared", why)
+    if validate(config, source, target_patterns) is .Some(message) {
+        std.Log.warn("${api.resource.kind} ${meta.ns}/${meta.name}: $message")
+        kube.runtime.publish_event(api.resource, meta, "sync-operator", true, "NotShared", message)
         return .Done
     }
-    let wanted = targets(to ?? [], m.ns, live_namespaces(cache)?)
-    let have: Map<str, K> = Map.new()
-    for x in cache.linked<K>(m.ns, m.name)? { if is_copy(x.metadata(), m.ns, m.name) { have.insert(x.metadata().ns.clone(), x.clone()) } }
+    let desired_namespaces = target_namespaces(target_patterns ?? [], meta.ns, active_namespaces(cache)?)
+    let existing: Map<str, K> = Map.new()
+    for copy in cache.linked<K>(meta.ns, meta.name)? { if is_copy_of(copy.metadata(), meta.ns, meta.name) { existing.insert(copy.metadata().ns.clone(), copy.clone()) } }
     // A namespace that refuses, over its quota say, mustn't keep the others waiting.
-    let first: Option<kube.Error> = .None
-    let taken: Vec<str> = []
-    for ns in wanted {
-        let end: Result<bool, kube.Error> = try put<K>(all, source, ns, have.lookup(ns))
-        match end {
-            .Ok(ours) => if !ours { taken.push(ns.clone()) },
-            .Err(e) => if first.is_none() { first = .Some(e.clone()) },
+    let first_error: Option<kube.Error> = .None
+    let conflicts: Vec<str> = []
+    for ns in desired_namespaces {
+        let result: Result<bool, kube.Error> = try create_or_update<K>(api, source, ns, existing.lookup(ns))
+        match result {
+            .Ok(is_ours) => if !is_ours { conflicts.push(ns.clone()) },
+            .Err(err) => if first_error.is_none() { first_error = .Some(err.clone()) },
         }
     }
-    for ns in have.keys() {
-        if wanted.contains(ns) { continue }
-        let .Some(old) = have.lookup(ns) else { continue }
-        let end: Result<(), kube.Error> = try remove(all, old)
-        if end is .Err(e) { if first.is_none() { first = .Some(e.clone()) } }
+    for ns in existing.keys() {
+        if desired_namespaces.contains(ns) { continue }
+        let .Some(copy) = existing.lookup(ns) else { continue }
+        let result: Result<(), kube.Error> = try delete_copy(api, copy)
+        if result is .Err(err) { if first_error.is_none() { first_error = .Some(err.clone()) } }
     }
-    if first is .Some(e) { fail e.clone() }
-    if taken.is_empty() { return .Done }
-    let why = "these namespaces already have a ${all.resource.kind} with this name, which was left alone: ${std.text.join(taken, ", ")}"
-    std.Log.warn("${all.resource.kind} ${m.ns}/${m.name}: $why")
-    kube.runtime.publish_event(all.resource, m, "sync-operator", true, "NameTaken", why)
+    if first_error is .Some(err) { fail err.clone() }
+    if conflicts.is_empty() { return .Done }
+    let message = "these namespaces already have a ${api.resource.kind} with this name, which was left alone: ${std.text.join(conflicts, ", ")}"
+    std.Log.warn("${api.resource.kind} ${meta.ns}/${meta.name}: $message")
+    kube.runtime.publish_event(api.resource, meta, "sync-operator", true, "NameTaken", message)
     // We don't watch what isn't ours, so look now and then.
     .RequeueAfter(std.time.seconds(300))
 }
 
-priv fn is_shared(m: kube.ObjectMeta) -> bool { m.labels.lookup(SHARE) == .Some("true") }
+priv fn is_shared(meta: kube.ObjectMeta) -> bool { meta.labels.lookup(SHARE_LABEL) == .Some("true") }
 
-priv fn problem<K: Shared + kube.Object>(rules: Rules, source: K, to: Option<Vec<str>>) -> Option<str> {
-    let m = source.metadata()
-    if !may_share(rules, m.ns) { return .Some("the namespace ${m.ns} isn't allowed to share") }
-    if m.labels.contains(COPY_OF) || m.annotations.contains(FROM) { return .Some("this is a copy, so share the original instead") }
-    if to.is_none() { return .Some("$TO must be a list of namespaces, such as \"team-a, web-*\"") }
-    source.refused()
+priv fn validate<K: Syncable + kube.Object>(config: Config, source: K, target_patterns: Option<Vec<str>>) -> Option<str> {
+    let meta = source.metadata()
+    if !is_allowed_source(config, meta.ns) { return .Some("the namespace ${meta.ns} isn't allowed to share") }
+    if meta.labels.contains(COPY_OF_LABEL) || meta.annotations.contains(SOURCE_ANNOTATION) { return .Some("this is a copy, so share the original instead") }
+    if target_patterns.is_none() { return .Some("$TARGETS_ANNOTATION must be a list of namespaces, such as \"team-a, web-*\"") }
+    source.unsupported_reason()
 }
 
 /// Namespaces that can still take new objects.
-priv fn live_namespaces(cache: kube.runtime.Cache) -> Vec<str> fails { kube.Error } {
+priv fn active_namespaces(cache: kube.runtime.Cache) -> Vec<str> fails { kube.Error } {
     let names: Vec<str> = []
-    for n in cache.list<kube.core.v1.Namespace>()? { if !n.metadata.is_deleting() { names.push(n.metadata.name.clone()) } }
+    for item in cache.list<kube.core.v1.Namespace>()? { if !item.metadata.is_deleting() { names.push(item.metadata.name.clone()) } }
     names
 }
 
 /// Whether an object says it's a copy of this one, and could be. Marks can be forged or carried
 /// along when someone copies YAML by hand, so the original itself never counts.
-priv fn is_copy(m: kube.ObjectMeta, ns: str, name: str) -> bool {
-    let key = "$ns/$name"
-    m.labels.lookup(COPY_OF) == .Some(kube.runtime.code_of(key)) && m.annotations.lookup(FROM) == .Some(key) && m.name == name && m.ns != ns && !is_reserved(m.ns)
+priv fn is_copy_of(meta: kube.ObjectMeta, ns: str, name: str) -> bool {
+    let source_key = "$ns/$name"
+    meta.labels.lookup(COPY_OF_LABEL) == .Some(kube.runtime.code_of(source_key)) && meta.annotations.lookup(SOURCE_ANNOTATION) == .Some(source_key) && meta.name == name && meta.ns != ns && !is_reserved(meta.ns)
 }
 
 /// The copies there are right now, from the server.
-priv fn copies_of<K: kube.Resource + kube.Object + std.Json + std.Clone>(ns: str, name: str) -> Vec<K> needs { kube.Server } fails { kube.Error } {
-    let all: kube.Api<K> = kube.Api.all()
-    let found = all.list_all(kube.ListOptions { label_selector: "$COPY_OF=${kube.runtime.code_of("$ns/$name")}", ..std.Default.default() })?
-    found.items.filter { x => is_copy(x.metadata(), ns, name) }
+priv fn list_copies<K: kube.Resource + kube.Object + std.Json + std.Clone>(ns: str, name: str) -> Vec<K> needs { kube.Server } fails { kube.Error } {
+    let api: kube.Api<K> = kube.Api.all()
+    let list = api.list_all(kube.ListOptions { label_selector: "$COPY_OF_LABEL=${kube.runtime.code_of("$ns/$name")}", ..std.Default.default() })?
+    list.items.filter { obj => is_copy_of(obj.metadata(), ns, name) }
 }
 
 /// Makes the copy in `ns` right. `false` if something else has the name.
-priv fn put<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>(all: kube.Api<K>, source: K, ns: str, old: Option<K>) -> bool
+priv fn create_or_update<K: Syncable + kube.Resource + kube.Object + std.Json + std.Clone>(api: kube.Api<K>, source: K, ns: str, existing: Option<K>) -> bool
     needs { kube.Server, std.Log } fails { kube.Error } {
-    let m = source.metadata()
-    if old is .Some(x) {
+    let source_meta = source.metadata()
+    if existing is .Some(copy) {
         // Its going brings us back.
-        if x.metadata().is_deleting() || x.same(source) { return true }
-        if !x.is_fixed(source) {
+        if copy.metadata().is_deleting() || copy.data_equals(source) { return true }
+        if !copy.needs_recreate(source) {
             // Keep what others have added to its metadata. The version in there makes this fail if
             // someone has changed it since.
-            let _ = all.within(ns).replace(source.filled(x.metadata()))?
-            std.Log.info("updated ${all.resource.kind} $ns/${m.name}")
+            let _ = api.within(ns).replace(source.with_metadata(copy.metadata()))?
+            std.Log.info("updated ${api.resource.kind} $ns/${source_meta.name}")
             return true
         }
-        remove(all, x)?
+        delete_copy(api, copy)?
     }
-    let meta = kube.ObjectMeta.named(m.name)
-    meta.ns = ns.clone()
-    meta.labels.insert(COPY_OF.clone(), kube.runtime.code_of("${m.ns}/${m.name}"))
-    meta.annotations.insert(FROM.clone(), "${m.ns}/${m.name}")
+    let copy_meta = kube.ObjectMeta.named(source_meta.name)
+    copy_meta.ns = ns.clone()
+    copy_meta.labels.insert(COPY_OF_LABEL.clone(), kube.runtime.code_of("${source_meta.ns}/${source_meta.name}"))
+    copy_meta.annotations.insert(SOURCE_ANNOTATION.clone(), "${source_meta.ns}/${source_meta.name}")
     // Creating can't overwrite anything.
-    try { let _ = all.within(ns).create(source.filled(meta))? } catch {
-        e => {
-            if !e.is_already_exists() { fail e }
+    try { let _ = api.within(ns).create(source.with_metadata(copy_meta))? } catch {
+        err => {
+            if !err.is_already_exists() { fail err }
             // The cache may not have caught up with a copy we made a moment ago, so ask whose it is.
-            let .Some(x) = all.within(ns).get_opt(m.name)? else { fail e }
-            if !is_copy(x.metadata(), m.ns, m.name) { return false }
-            if x.metadata().is_deleting() || x.same(source) { return true }
+            let .Some(copy) = api.within(ns).get_opt(source_meta.name)? else { fail err }
+            if !is_copy_of(copy.metadata(), source_meta.ns, source_meta.name) { return false }
+            if copy.metadata().is_deleting() || copy.data_equals(source) { return true }
             // Ours but different: try again once the cache has it.
-            fail e
+            fail err
         },
     }
-    std.Log.info("copied ${all.resource.kind} ${m.ns}/${m.name} to $ns")
+    std.Log.info("copied ${api.resource.kind} ${source_meta.ns}/${source_meta.name} to $ns")
     true
 }
 
 /// Deletes a copy, unless it has changed since we saw it.
-priv fn remove<K: kube.Object>(all: kube.Api<K>, old: K) needs { kube.Server, std.Log } fails { kube.Error } {
-    let m = old.metadata()
-    if m.is_deleting() { return }
-    let only = kube.DeleteOptions { uid: .Some(m.uid.clone()), resource_version: .Some(m.resource_version.clone()), ..std.Default.default() }
-    try { all.within(m.ns).delete(m.name, only)? } catch { e => if e.is_not_found() { return } else { fail e } }
-    std.Log.info("removed ${all.resource.kind} ${m.ns}/${m.name}")
+priv fn delete_copy<K: kube.Object>(api: kube.Api<K>, copy: K) needs { kube.Server, std.Log } fails { kube.Error } {
+    let meta = copy.metadata()
+    if meta.is_deleting() { return }
+    let options = kube.DeleteOptions { uid: .Some(meta.uid.clone()), resource_version: .Some(meta.resource_version.clone()), ..std.Default.default() }
+    try { api.within(meta.ns).delete(meta.name, options)? } catch { err => if err.is_not_found() { return } else { fail err } }
+    std.Log.info("removed ${api.resource.kind} ${meta.ns}/${meta.name}")
 }
