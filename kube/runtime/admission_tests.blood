@@ -10,7 +10,8 @@ priv struct ShopSpec { host: str, copies: i64 = 1 }
 priv layer ShopRules: Admission {
     fn handle(req: AdmissionRequest) -> AdmissionResponse {
         if req.operation == .Delete { return if req.old_object.is_some() && req.object.is_none() { .Denied("${req.user_info.username} may not delete ${req.ns}/${req.name}") } else { .Allowed } }
-        if req.path == "/warn" { return .Warn(["careful \"now\""]) }
+        if req.path == "/warn" { return AdmissionResponse.Allowed.with_warnings(["careful \"now\""]) }
+        if req.path == "/both" { return AdmissionResponse.Denied("no").with_warnings(["one", "two"]).with_warnings(["three"]) }
         let shop = try { req.read<Shop>()? } catch { e => return .Denied(e.describe()) }
         shop.spec.host = std.text.ascii_lower_str(shop.spec.host)
         try { req.patched(shop)? } catch { e => .Denied(e.describe()) }
@@ -27,7 +28,8 @@ test "each response is what Kubernetes expects" {
     let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":\"u-1\""
     provide { ShopRules } {
         assert handle_admission("/sites", admission_review("CREATE", shop("ok"), "null")) == .Some("$start,\"allowed\":true}}")
-        assert handle_admission("/warn", admission_review("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"allowed\":true,\"warnings\":[\"careful \\\"now\\\"\"]}}")
+        assert handle_admission("/warn", admission_review("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"warnings\":[\"careful \\\"now\\\"\"],\"allowed\":true}}")
+        assert handle_admission("/both", admission_review("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"warnings\":[\"one\",\"two\",\"three\"],\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":\"no\"}}}")
         assert handle_admission("/sites", admission_review("DELETE", "null", shop("ok"))) == .Some("$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":\"jo may not delete d/a\"}}}")
         // Nothing but the host changes: not the default the type fills in, or the field it doesn't know.
         let patch = std.enc.base64_str("[{\"op\":\"replace\",\"path\":\"/spec/host\",\"value\":\"loud\"}]", .Standard)

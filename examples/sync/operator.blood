@@ -19,6 +19,9 @@ pub const COPY_OF: str = "sync.example.com/copy-of"
 /// On a copy: its original, as `namespace/name`.
 pub const FROM: str = "sync.example.com/from"
 
+/// One original with many slow namespaces shouldn't hold up the others.
+priv const MAX_CONCURRENT_RECONCILES: u64 = 4
+
 pub bundle Uses = { kube.Server, kube.runtime.Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
 
 /// A type we can copy.
@@ -60,7 +63,7 @@ impl Shared for kube.core.v1.ConfigMap {
 /// Shares both types until cancelled, or until one can't go on.
 pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
     let shared = namespaces_kept()?
-    defer kube.runtime.SharedCache.close(move shared)
+    defer kube.runtime.SharedInformers.close(move shared)
     let _ = std.tasks.all_n<(), kube.Error>(3, 3) { i =>
         match i {
             0 => try shared.watch(),
@@ -71,15 +74,14 @@ pub fn run(rules: Rules) needs { Uses } fails { kube.Error } {
 }
 
 /// Both types need to know every namespace, so they share what they know.
-priv fn namespaces_kept() -> kube.runtime.SharedCache fails { kube.Error } {
-    kube.runtime.SharedCache.open([kube.runtime.Keep { resource: kube.Resource.resource_type<kube.core.v1.Namespace>() }])?
+priv fn namespaces_kept() -> kube.runtime.SharedInformers fails { kube.Error } {
+    kube.runtime.SharedInformers.open([kube.runtime.Informer { resource: kube.Resource.resource_type<kube.core.v1.Namespace>() }])?
 }
 
-priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules, shared: kube.runtime.SharedCache) needs { Uses } fails { kube.Error } {
+priv fn share<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone + std.Portable>(rules: Rules, shared: kube.runtime.SharedInformers) needs { Uses } fails { kube.Error } {
     let all: kube.runtime.Workers<K> = kube.runtime.Workers.open_sharing(controller<K>(), shared)?
     defer kube.runtime.Workers.close(move all)
-    // One original with many slow namespaces shouldn't hold up the others.
-    let _ = std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile<K>(rules, req, cache) } }?
+    let _ = std.tasks.all_n<(), kube.Error>(MAX_CONCURRENT_RECONCILES, MAX_CONCURRENT_RECONCILES) { i => try all.work(i) { req, cache => try reconcile<K>(rules, req, cache) } }?
 }
 
 /// Keeps the copies and the namespaces in memory, so a look that finds nothing to do costs nothing.
@@ -106,7 +108,7 @@ pub fn reconcile<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>
     // Something is wrong with the request, so change nothing until it's put right.
     if problem(rules, source, to) is .Some(why) {
         std.Log.warn("${all.resource.kind} ${m.ns}/${m.name}: $why")
-        kube.runtime.record(all.resource, m, "sync-operator", true, "NotShared", why)
+        kube.runtime.publish_event(all.resource, m, "sync-operator", true, "NotShared", why)
         return .Done
     }
     let wanted = targets(to ?? [], m.ns, live_namespaces(cache)?)
@@ -132,7 +134,7 @@ pub fn reconcile<K: Shared + kube.Resource + kube.Object + std.Json + std.Clone>
     if taken.is_empty() { return .Done }
     let why = "these namespaces already have a ${all.resource.kind} with this name, which was left alone: ${std.text.join(taken, ", ")}"
     std.Log.warn("${all.resource.kind} ${m.ns}/${m.name}: $why")
-    kube.runtime.record(all.resource, m, "sync-operator", true, "NameTaken", why)
+    kube.runtime.publish_event(all.resource, m, "sync-operator", true, "NameTaken", why)
     // We don't watch what isn't ours, so look now and then.
     .RequeueAfter(std.time.seconds(300))
 }

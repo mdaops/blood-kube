@@ -20,7 +20,7 @@ pub struct ScaleStatus {
     pub selector: str = "",
 }
 
-pub fn Api.scale<K>(a: Api<K>, name: str) -> Scale needs { kube.Server } fails { Error } {
+pub fn Api.get_scale<K>(a: Api<K>, name: str) -> Scale needs { kube.Server } fails { Error } {
     decode<Scale>(send(Request { verb: .Get, path: sub_path(a, name, "scale")? })?)?
 }
 
@@ -74,7 +74,7 @@ pub fn Api.logs(a: Api<kube.core.v1.Pod>, name: str, options: LogOptions) -> str
 
 /// Passes on each line as it's written, until `on_line` returns `false` or the container ends.
 /// Leaves out empty lines, and a last one that was never finished.
-pub fn Api.follow_logs(a: Api<kube.core.v1.Pod>, name: str, options: LogOptions, on_line: |str| -> bool) -> WatchEnd needs { kube.Server } fails { Error } {
+pub fn Api.log_stream(a: Api<kube.core.v1.Pod>, name: str, options: LogOptions, on_line: |str| -> bool) -> WatchEnd needs { kube.Server } fails { Error } {
     let query = log_query(options)
     query.push(("follow", "true"))
     kube.Server.watch(Request { verb: .Get, path: sub_path(a, name, "log")?, query }, on_line)?

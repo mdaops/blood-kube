@@ -104,7 +104,7 @@ sh examples/site/e2e.sh
 
 ### What has been proved
 
-Two copies of an operator never lead at once. [The proof](kube/runtime/leader_proof_tests.blood) goes through every
+Two copies of an operator never lead at once. [The proof](kube/runtime/leader_election_proof_tests.blood) goes through every
 state that a model of the election can reach, over five million with three copies, however slow or broken the network is.
 It found two bugs in the first version. It rests on assumptions, listed at the top of the file. The main ones are that
 clocks run at the same speed and that work stops promptly once it's cancelled.

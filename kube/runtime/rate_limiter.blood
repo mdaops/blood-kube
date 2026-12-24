@@ -3,7 +3,7 @@ namespace kube.runtime
 
 /// Wraps the `kube.Server` it's given: provide it inside `kubeconfig.Server` or `kube.Server.Live`.
 ///
-/// - At most `burst` calls at once, then `per_second` of them, shared by the whole program.
+/// - At most `burst` calls at once, then `qps` of them, shared by the whole program.
 /// - A call that the server turns away because it's busy (429) is sent again after as long as it asks,
 ///   up to `retries` times. It did nothing with the call, so that's safe for writes too.
 /// - A read whose connection fails is sent again. A write isn't: it may have arrived.
@@ -12,7 +12,7 @@ namespace kube.runtime
 /// controller could lose its lease.
 ///
 /// Counts every call in `rest_client_requests_total`.
-pub layer Limited(per_second: u64, burst: u64, retries: u64): kube.Server
+pub layer RateLimiter(qps: u64, burst: u64, retries: u64): kube.Server
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random } {
     let pace: std.sync.Channel<u64> = new_pace()
     defer end_pace(move pace)
@@ -20,7 +20,7 @@ pub layer Limited(per_second: u64, burst: u64, retries: u64): kube.Server
     fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
         let n: u64 = 0
         loop {
-            wait_turn(pace, per_second, burst)?
+            wait_turn(pace, qps, burst)?
             let end: Result<kube.Reply, kube.Error> = try kube.Server.call(req)
             let code = match end { .Ok(r) => "${r.code}", .Err(_) => "<error>" }
             Metrics.add("rest_client_requests_total", "${label("code", code)},${label("method", method(req.verb))}", 1)
@@ -41,9 +41,9 @@ pub layer Limited(per_second: u64, burst: u64, retries: u64): kube.Server
             }
         }
     }
-    /// Only the start is limited. `follow` does its own retrying.
+    /// Only the start is limited. `watcher` does its own retrying.
     fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
-        wait_turn(pace, per_second, burst)?
+        wait_turn(pace, qps, burst)?
         Metrics.add("rest_client_requests_total", "${label("code", "watch")},${label("method", "GET")}", 1)
         kube.Server.watch(req, on_line)?
     }
@@ -59,8 +59,8 @@ priv fn new_pace() -> std.sync.Channel<u64> {
 priv fn end_pace(move ch: std.sync.Channel<u64>) { std.sync.Channel.release(move ch) }
 
 /// Books the next place, then waits for it.
-priv fn wait_turn(pace: std.sync.Channel<u64>, per_second: u64, burst: u64) needs { std.tasks.Tasks, std.sys.Clock } fails { kube.Error } {
-    let gap = 1_000_000_000 / std.num.max<u64>(per_second, 1)
+priv fn wait_turn(pace: std.sync.Channel<u64>, qps: u64, burst: u64) needs { std.tasks.Tasks, std.sys.Clock } fails { kube.Error } {
+    let gap = 1_000_000_000 / std.num.max<u64>(qps, 1)
     let now = std.sys.Clock.now()
     let due = std.num.max<u64>(pace.recv() ?? now, now)
     let _ = pace.send(due + gap)

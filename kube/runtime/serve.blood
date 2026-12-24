@@ -9,13 +9,13 @@ namespace kube.runtime
 ///
 /// With a `port`, answers `/healthz`, `/readyz` and `/metrics` there, whether or not this copy leads.
 /// Anyone who can reach the port can read them.
-pub fn serve(e: Election, port: Option<u16>, work: || -> Result<(), kube.Error>)
+pub fn serve(e: LeaderElectionConfig, port: Option<u16>, work: || -> Result<(), kube.Error>)
     needs { kube.Server, Metrics, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
     provide { Admission.None } { serve_with_webhooks(e, port, .None, work)? }
 }
 
 /// The same, and serves webhooks too, whether or not this copy leads.
-pub fn serve_with_webhooks(e: Election, port: Option<u16>, webhooks: Option<WebhookOptions>, work: || -> Result<(), kube.Error>)
+pub fn serve_with_webhooks(e: LeaderElectionConfig, port: Option<u16>, webhooks: Option<WebhookOptions>, work: || -> Result<(), kube.Error>)
     needs { kube.Server, Metrics, Admission, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
     // Opening a watcher stops the signals from killing this thread and the ones it starts, so do it
     // before starting any. A task can't share it, so the one that waits opens its own.
@@ -36,7 +36,7 @@ pub fn serve_with_webhooks(e: Election, port: Option<u16>, webhooks: Option<Webh
             // An operator that can't answer would be restarted for no clear reason, so stop and say why.
             let answerer = fork {
                 if port is .Some(p) {
-                    let answered: Result<(), kube.Error> = try answer(p)
+                    let answered: Result<(), kube.Error> = try serve_health(p)
                     if answered is .Err(err) {
                         let _ = deaf.try_send(err.clone())
                         all.cancel()
@@ -52,14 +52,14 @@ pub fn serve_with_webhooks(e: Election, port: Option<u16>, webhooks: Option<Webh
                     }
                 }
             }
-            end = try elected(e, work)
+            end = try run_leader_election(e, work)
             std.tasks.Task.cancel(move serving)
             std.tasks.Task.cancel(move answerer)
             std.tasks.Task.cancel(move waiter)
         }
     }
     // A cancelled task can't use the network, so do this out here.
-    resign(e)
+    release(e)
     std.sys.SignalWatcher.close(move guard) ?? ()
     if deaf.try_recv() is .Ok(err) { fail err.clone() }
     if end is .Err(err) { fail err.clone() }

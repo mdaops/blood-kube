@@ -5,7 +5,7 @@ namespace kube.runtime
 ///
 /// The finalizer `name` (such as `example.com/dns`) goes on before `apply` first runs and comes
 /// off only after `cleanup` works, so nothing is left behind. Both can run more than once.
-pub fn finalized<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, object: K, name: str, apply: |K| -> Result<Action, kube.Error>, cleanup: |K| -> Result<(), kube.Error>) -> Action
+pub fn finalizer<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, object: K, name: str, apply: |K| -> Result<Action, kube.Error>, cleanup: |K| -> Result<(), kube.Error>) -> Action
     needs { kube.Server } fails { kube.Error } {
     let meta = object.metadata()
     let held = meta.finalizers.contains(name)

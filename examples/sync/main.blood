@@ -17,7 +17,7 @@ pub fn main() -> u8 {
             let rules = Rules { sources: patterns(sources) ?? [] }
             if rules.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME] [--port PORT]" } }
             let c = kubeconfig.find(option(args, "--context"))?
-            let e = kube.runtime.Election {
+            let e = kube.runtime.LeaderElectionConfig {
                 ns: option(args, "--namespace") ?? c.ns, name: "sync-operator", identity: kube.runtime.identity()?,
             }
             let port: Option<u16> = match option(args, "--port") {
@@ -40,7 +40,7 @@ pub fn main() -> u8 {
 
 /// Runs with the allowance that Go's controllers get.
 priv fn gently(rules: Rules) needs { Uses } fails { kube.Error } {
-    provide { kube.runtime.Limited(20, 30, 5) } { run(rules)? }
+    provide { kube.runtime.RateLimiter(20, 30, 5) } { run(rules)? }
 }
 
 priv fn port_of(text: str) -> u16 fails { kube.Error } {

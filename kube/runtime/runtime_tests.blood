@@ -56,8 +56,8 @@ priv fn unplugged(from_s: u64, to_s: u64, hang: bool) needs { std.sys.Clock, std
 priv fn candidate(name: str, spans: std.sync.Channel<(str, u64, u64)>, work_s: i64)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
     let began: std.sync.Channel<u64> = std.sync.Channel.new(1)
-    let e = Election { ns: "default", name: "demo", identity: name.clone() }
-    try { elected(e) {
+    let e = LeaderElectionConfig { ns: "default", name: "demo", identity: name.clone() }
+    try { run_leader_election(e) {
         let _ = began.send(std.sys.Clock.now())
         std.tasks.sleep(std.time.seconds(work_s)) ?? ()
         let done: Result<(), kube.Error> = .Ok(())
@@ -220,24 +220,24 @@ test "the cache follows links as objects come, change hands and go" {
     let cache = new_cache([Watch { resource: secret_type(), to: .Annotation("from"), keep: true }])?
     defer Cache.close(move cache)
     assert !is_loaded(cache)
-    let first: Seen<kube.Dynamic> = .Listed([raw(secret("a", "d/x", "1")), raw(secret("b", "d/x", "1")), raw(secret("c", "", "1"))])
+    let first: Event<kube.Dynamic> = .Restarted([raw(secret("a", "d/x", "1")), raw(secret("b", "d/x", "1")), raw(secret("c", "", "1"))])
     let _ = take_in(cache, secret_type(), first, maps)
     assert is_loaded(cache)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["a", "b", "c"]
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["a", "b"]
     // One changes hands, which matters to both.
-    let touched = take_in(cache, secret_type(), .Changed(raw(secret("a", "d/y", "2"))), maps)
+    let touched = take_in(cache, secret_type(), .Applied(raw(secret("a", "d/y", "2"))), maps)
     assert touched.contains("d/x") && touched.contains("d/y")
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["b"] && names(cache.linked<kube.core.v1.Secret>("d", "y")?) == ["a"]
     let .Some(a) = cache.get<kube.core.v1.Secret>("d", "a")? else { assert false; return }
     assert a.type_ == .Some("2")
     // One goes.
-    assert take_in(cache, secret_type(), .Gone(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
+    assert take_in(cache, secret_type(), .Deleted(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
     assert cache.get<kube.core.v1.Secret>("d", "b")?.is_none() && cache.linked<kube.core.v1.Secret>("d", "x")?.is_empty()
     // A new list drops whatever isn't in it.
-    let _ = take_in(cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = take_in(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
     // The same list again changes nothing.
-    let _ = take_in(cache, secret_type(), .Listed([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = take_in(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["c"]
     assert cache.linked<kube.core.v1.Secret>("d", "y")?.is_empty() && names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["c"]
 }
@@ -263,7 +263,7 @@ priv layer kube.Server.SlowSecrets: kube.Server needs { kube.Server, std.sys.Clo
     fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } { kube.Server.watch(req, on_line)? }
 }
 
-priv fn watch_late(shared: SharedCache) needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
+priv fn watch_late(shared: SharedInformers) needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     provide { kube.Server.SlowSecrets } { shared.watch()? }
 }
 
@@ -348,7 +348,7 @@ test "a controller counts what it does" {
 
 test "calls are spaced out after a burst" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, Metrics.Null } {
-        provide { Limited(10, 5, 0) } {
+        provide { RateLimiter(10, 5, 0) } {
             let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
             for _ in 0..5 { let _ = maps.get_opt("x")? }
             assert std.sys.Clock.now() < 1_000_000
@@ -367,7 +367,7 @@ test "calls are spaced out after a burst" {
 
 test "only what's safe is sent again" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, Metrics.Live } {
-        provide { Limited(1_000, 1_000, 2) } {
+        provide { RateLimiter(1_000, 1_000, 2) } {
             let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
             // Busy: the write waits as long as it's told, and goes through.
             kube.Server.MemoryControl.fail_next(429, "TooManyRequests")
@@ -389,7 +389,7 @@ test "only what's safe is sent again" {
 }
 
 test "health and metrics have pages" {
-    provide { Metrics.Live, Endpoints } {
+    provide { Metrics.Live, HealthEndpoints } {
         Metrics.set("depth", "", 3)
         for path in ["/healthz", "/readyz"] { assert http.call_req(http.TestReq.get(path)).body_text()? == "ok" }
         assert http.call_req(http.TestReq.get("/metrics")).body_text()?.contains("depth 3")
@@ -475,9 +475,9 @@ priv layer kube.Server.SlowReply(seconds: i64): kube.Server needs { kube.Server,
 }
 
 /// Leads for as long as it may, and notes from when to when, in milliseconds.
-priv fn reign(e: Election, spans: std.sync.Channel<(str, u64, u64)>) needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
+priv fn reign(e: LeaderElectionConfig, spans: std.sync.Channel<(str, u64, u64)>) needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } {
     let began: std.sync.Channel<u64> = std.sync.Channel.new(1)
-    try { elected(e) {
+    try { run_leader_election(e) {
         let _ = began.send(std.sys.Clock.now() / 1_000_000)
         std.tasks.sleep(std.time.seconds(40)) ?? ()
         let done: Result<(), kube.Error> = .Ok(())
@@ -496,8 +496,8 @@ test "a lease that was granted long ago doesn't make a leader" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         scope {
-            let a = fork { provide { kube.Server.SlowReply(20) } { reign(Election { ns: "d", name: "x", identity: "a" }, spans) } }
-            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); reign(Election { ns: "d", name: "x", identity: "b" }, spans) }
+            let a = fork { provide { kube.Server.SlowReply(20) } { reign(LeaderElectionConfig { ns: "d", name: "x", identity: "a" }, spans) } }
+            let b = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); reign(LeaderElectionConfig { ns: "d", name: "x", identity: "b" }, spans) }
             std.tasks.Task.join_ok(move a)
             std.tasks.Task.join_ok(move b)
         }
@@ -511,8 +511,8 @@ test "a leader stops at its deadline, not a while after" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let spans: std.sync.Channel<(str, u64, u64)> = std.sync.Channel.unbounded()
         // Allowed, if tight: retry < renew deadline < lease.
-        let a = Election { ns: "d", name: "x", identity: "a", renew_deadline_ms: 14_000, retry_ms: 6_000 }
-        let b = Election { ns: "d", name: "x", identity: "b", renew_deadline_ms: 14_000, retry_ms: 500 }
+        let a = LeaderElectionConfig { ns: "d", name: "x", identity: "a", renew_deadline_ms: 14_000, retry_period_ms: 6_000 }
+        let b = LeaderElectionConfig { ns: "d", name: "x", identity: "b", renew_deadline_ms: 14_000, retry_period_ms: 500 }
         scope {
             let one = fork { provide { kube.Server.Unplugged(7, 100, false) } { reign(a, spans) } }
             let two = fork { std.tasks.sleep(std.time.seconds(1)) ?? (); reign(b, spans) }

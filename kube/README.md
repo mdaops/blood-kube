@@ -20,10 +20,10 @@ let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
 | `Patch(ApplyPatchType)` | `apply` |
 | `Watch` | `watch`: one connection, no reconnecting |
 | `apierrors.IsConflict` | `e.is_conflict()` |
-| `GetScale`, `UpdateScale` | `scale`, `set_scale` |
+| `GetScale`, `UpdateScale` | `get_scale`, `set_scale` |
 | `kubectl rollout restart` | `restart` |
 | `EvictV1` | `evict` |
-| `GetLogs` | `logs`, `follow_logs` |
+| `GetLogs` | `logs`, `log_stream` |
 | dynamic client | `Api.dynamic` |
 | fake clientset | `kube.Server.Memory` |
 
@@ -114,6 +114,6 @@ blood build demo.main -o ./kube-demo && ./kube-demo http://127.0.0.1:8001 defaul
 - `kube.Server.Live` relies on Blood's own TLS: unaudited pre-alpha code that speaks TLS 1.3 and nothing older.
 - `replace` drops fields your type doesn't model, as in Go. Use `apply` or `patch` for types you don't own.
 - `kube.Server.Live` opens a connection for every call. [`kubeconfig`](../kubeconfig/) reuses them. For retries and a rate limit, wrap the server in
-  [`kube.runtime.Limited`](runtime/limit.blood).
+  [`kube.runtime.RateLimiter`](runtime/rate_limiter.blood).
 - The fake doesn't check schemas, set defaults, run controllers or delete owned objects. It knows merge patch and
   apply, not strategic or JSON patch, and only `apply` takes ownership of fields.
