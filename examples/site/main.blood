@@ -61,6 +61,6 @@ priv fn run(config: kube.Config, ns: str, copy: str, webhooks: Option<kube.runti
 
 /// Runs the operator until it fails or is told to stop.
 pub fn operate(ns: str, copy: str, webhooks: Option<kube.runtime.WebhookOptions>) needs { demo.operator.Uses, kube.runtime.Admission, std.sys.Signals, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { kube.Error } {
-    let e = kube.runtime.Election { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
+    let e = kube.runtime.LeaderElectionConfig { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
     kube.runtime.serve_with_webhooks(e, .None, webhooks) { try demo.operator.run(ns) }?
 }

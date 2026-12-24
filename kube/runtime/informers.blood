@@ -4,7 +4,7 @@ namespace kube.runtime
 /// Something to keep. A controller uses it when one of its own watches keeps the same: the same
 /// type, selector and namespace.
 @derive(Eq)
-pub struct Keep {
+pub struct Informer {
     pub resource: kube.ResourceType,
     pub selector: Selector = Selector {},
     /// `.None` for every namespace, or a cluster-scoped type.
@@ -13,15 +13,15 @@ pub struct Keep {
 
 /// Go's shared informers:
 ///
-///     let shared = kube.runtime.SharedCache.open([namespaces])?
-///     defer kube.runtime.SharedCache.close(move shared)
+///     let shared = kube.runtime.SharedInformers.open([namespaces])?
+///     defer kube.runtime.SharedInformers.close(move shared)
 ///
 /// Give it to `Workers.open_sharing`, and run `watch` in a task of its own next to the workers.
 /// Until that has listed everything, the controllers that share it wait.
-pub struct SharedCache { priv inner: std.sync.Shared<Hub> }
+pub struct SharedInformers { priv inner: std.sync.Shared<Hub> }
 
 priv struct Hub {
-    keeps: Vec<Keep>,
+    keeps: Vec<Informer>,
     /// Taking it out is the lock.
     desk: std.sync.Channel<HubDesk>,
 }
@@ -35,12 +35,12 @@ priv struct HubDesk {
 priv struct Slot { listed: bool, objects: Map<str, kube.Dynamic> }
 
 /// What a controller hears: something changed in this slot. The objects have only their metadata.
-priv struct Told { slot: u64, seen: Seen<kube.Dynamic> }
+priv struct Told { slot: u64, seen: Event<kube.Dynamic> }
 
 /// How to reach one controller.
 priv struct Feed { wants: Vec<u64>, told: std.sync.Sink<Told>, bell: std.sync.Sink<bool> }
 
-pub fn SharedCache.open(keeps: Vec<Keep>) -> SharedCache fails { kube.Error } {
+pub fn SharedInformers.open(keeps: Vec<Informer>) -> SharedInformers fails { kube.Error } {
     for i in 0..keeps.len() { for j in 0..i {
         if keeps[i] == keeps[j] { fail .Invalid { detail: "${keeps[i].resource.plural} is in the shared cache twice" } }
     } }
@@ -48,12 +48,12 @@ pub fn SharedCache.open(keeps: Vec<Keep>) -> SharedCache fails { kube.Error } {
     for _ in keeps { slots.push(Slot { listed: false, objects: Map.new() }) }
     let desk: std.sync.Channel<HubDesk> = std.sync.Channel.new(1)
     put_desk(desk, HubDesk { slots, feeds: Vec.new_linear<Feed>() })
-    SharedCache { inner: std.sync.Shared.new<Hub>(Hub { keeps: keeps.clone(), desk: move desk }) }
+    SharedInformers { inner: std.sync.Shared.new<Hub>(Hub { keeps: keeps.clone(), desk: move desk }) }
 }
 
 /// Once nothing uses it any more.
-pub fn SharedCache.close(move shared: SharedCache) {
-    let SharedCache { inner } = move shared
+pub fn SharedInformers.close(move shared: SharedInformers) {
+    let SharedInformers { inner } = move shared
     std.sync.Shared.release_with<Hub>(move inner) { move h =>
         let Hub { keeps: _, desk } = move h
         std.sync.Channel.close_drain<HubDesk>(move desk) { move d => free_desk(move d) }
@@ -77,19 +77,19 @@ priv fn put_desk(ch: std.sync.Channel<HubDesk>, move d: HubDesk) {
     }
 }
 
-priv fn share_hub(shared: SharedCache) -> SharedCache { SharedCache { inner: shared.inner.share() } }
+priv fn share_hub(shared: SharedInformers) -> SharedInformers { SharedInformers { inner: shared.inner.share() } }
 
 /// Watches everything it keeps, until cancelled or until one of them can't go on.
-pub fn SharedCache.watch(shared: SharedCache) needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
-    let keeps = std.sync.Shared.with<Hub, Vec<Keep>>(shared.inner) { h => h.keeps.clone() }
+pub fn SharedInformers.watch(shared: SharedInformers) needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
+    let keeps = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { h => h.keeps.clone() }
     let n = keeps.len()
     if n == 0 { return }
     let _ = std.tasks.all_n<(), kube.Error>(n, n) { i =>
-        try follow<kube.Dynamic>(kube.Api.dynamic(keeps[i].resource, keeps[i].ns), keeps[i].selector) { seen => announce(shared, i, seen) }
+        try watcher<kube.Dynamic>(kube.Api.dynamic(keeps[i].resource, keeps[i].ns), keeps[i].selector) { seen => announce(shared, i, seen) }
     }?
 }
 
-priv fn with_desk<R>(shared: SharedCache, f: |mut HubDesk| -> R) -> R {
+priv fn with_desk<R>(shared: SharedInformers, f: |mut HubDesk| -> R) -> R {
     std.sync.Shared.with<Hub, R>(shared.inner) { h =>
         let d: HubDesk = h.desk.recv() ?? empty_hub()
         let out = f(mut d)
@@ -101,7 +101,7 @@ priv fn with_desk<R>(shared: SharedCache, f: |mut HubDesk| -> R) -> R {
 priv fn empty_hub() -> HubDesk { HubDesk { slots: [], feeds: Vec.new_linear<Feed>() } }
 
 /// Stores a change, and only then tells the controllers, so they can always find what they hear of.
-priv fn announce(shared: SharedCache, slot: u64, seen: Seen<kube.Dynamic>) {
+priv fn announce(shared: SharedInformers, slot: u64, seen: Event<kube.Dynamic>) {
     let brief = briefly(seen)
     with_desk<()>(shared) { mut d =>
         store_in(mut d.slots[slot], seen)
@@ -110,62 +110,62 @@ priv fn announce(shared: SharedCache, slot: u64, seen: Seen<kube.Dynamic>) {
     }
 }
 
-priv fn tell_feed(f: Feed, slot: u64, seen: Seen<kube.Dynamic>) {
+priv fn tell_feed(f: Feed, slot: u64, seen: Event<kube.Dynamic>) {
     let _ = f.told.send(Told { slot, seen: seen.clone() })
     let _ = f.bell.try_send(true)
 }
 
-priv fn store_in(mut s: Slot, seen: Seen<kube.Dynamic>) {
+priv fn store_in(mut s: Slot, seen: Event<kube.Dynamic>) {
     match seen {
-        .Listed { objects } => {
+        .Restarted { objects } => {
             s.objects = Map.new()
             for x in objects { s.objects.insert(name_of(x.metadata()), x.clone()) }
             s.listed = true
         },
-        .Changed { object } => s.objects.insert(name_of(object.metadata()), object.clone()),
-        .Gone { object } => { let _ = s.objects.remove(name_of(object.metadata())) },
+        .Applied { object } => s.objects.insert(name_of(object.metadata()), object.clone()),
+        .Deleted { object } => { let _ = s.objects.remove(name_of(object.metadata())) },
     }
 }
 
 /// Finding links takes only the metadata, so there's no need to send every controller the rest.
-priv fn briefly(seen: Seen<kube.Dynamic>) -> Seen<kube.Dynamic> {
+priv fn briefly(seen: Event<kube.Dynamic>) -> Event<kube.Dynamic> {
     match seen {
-        .Listed { objects } => {
+        .Restarted { objects } => {
             let out: Vec<kube.Dynamic> = []
             for x in objects { out.push(brief_of(x)) }
-            .Listed(out)
+            .Restarted(out)
         },
-        .Changed { object } => .Changed(brief_of(object)),
-        .Gone { object } => .Gone(brief_of(object)),
+        .Applied { object } => .Applied(brief_of(object)),
+        .Deleted { object } => .Deleted(brief_of(object)),
     }
 }
 
 priv fn brief_of(x: kube.Dynamic) -> kube.Dynamic { kube.Dynamic { json: "{\"metadata\":${std.json.encode(x.metadata())}}" } }
 
 /// Where a watch's objects are, if they're shared.
-priv fn slot_for(shared: SharedCache, keep: Keep) -> Option<u64> {
-    let keeps = std.sync.Shared.with<Hub, Vec<Keep>>(shared.inner) { h => h.keeps.clone() }
+priv fn slot_for(shared: SharedInformers, keep: Informer) -> Option<u64> {
+    let keeps = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { h => h.keeps.clone() }
     for i in 0..keeps.len() { if keeps[i] == keep { return .Some(i) } }
     .None
 }
 
 /// Tells a controller about these from now on, starting with what's there already. Both happen under
 /// one lock, so no change can fall between them.
-priv fn subscribe(shared: SharedCache, wants: Vec<u64>, told: std.sync.Channel<Told>, bell: std.sync.Channel<bool>) {
+priv fn subscribe(shared: SharedInformers, wants: Vec<u64>, told: std.sync.Channel<Told>, bell: std.sync.Channel<bool>) {
     with_desk<()>(shared) { mut d =>
         let feed = Feed { wants: wants.clone(), told: told.sink(), bell: bell.sink() }
         for slot in wants {
             if !d.slots[slot].listed { continue }
             let all: Vec<kube.Dynamic> = []
             for key in d.slots[slot].objects.keys() { if d.slots[slot].objects.lookup(key) is .Some(x) { all.push(brief_of(x)) } }
-            tell_feed(feed, slot, .Listed(all))
+            tell_feed(feed, slot, .Restarted(all))
         }
         d.feeds.push_linear(move feed)
     }
 }
 
 /// These objects from one slot, or all of them for `.None`.
-priv fn fetch(shared: SharedCache, slot: u64, keys: Option<Vec<str>>) -> Vec<kube.Dynamic> {
+priv fn fetch(shared: SharedInformers, slot: u64, keys: Option<Vec<str>>) -> Vec<kube.Dynamic> {
     with_desk<Vec<kube.Dynamic>>(shared) { mut d =>
         let out: Vec<kube.Dynamic> = []
         for key in keys ?? d.slots[slot].objects.keys() { if d.slots[slot].objects.lookup(key) is .Some(x) { out.push(x) } }

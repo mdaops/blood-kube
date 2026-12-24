@@ -58,12 +58,18 @@ pub struct UserInfo {
 
 pub enum AdmissionResponse {
     Allowed,
-    /// Allow it, and have `kubectl` show these.
-    Warn { warnings: Vec<str> },
     /// Refuse it. The person sees the message.
     Denied { message: str },
     /// Save this instead. Only a MutatingWebhookConfiguration may. Make it with `AdmissionRequest.patched`.
     Patched { object: kube.Dynamic },
+    /// One of the others, and warnings that `kubectl` shows either way. Make it with `with_warnings`.
+    WithWarnings { response: Box<AdmissionResponse>, warnings: Vec<str> },
+}
+
+/// The same response, with warnings for the person to see, whether or not the object is allowed. Keep each
+/// under 120 characters.
+pub fn AdmissionResponse.with_warnings(r: AdmissionResponse, warnings: Vec<str>) -> AdmissionResponse {
+    .WithWarnings { response: Box.new(r.clone()), warnings: warnings.clone() }
 }
 
 /// The object as a type you name, or a failure if there's none.
@@ -128,9 +134,20 @@ priv fn handle_admission(path: str, body: str) -> Option<str> needs { Admission 
         user_info: q.user_info.clone(), dry_run: q.dry_run,
     }
     let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":${std.json.encode(q.uid)}"
-    .Some(match Admission.handle(req) {
+    let response = Admission.handle(req)
+    let warnings: Vec<str> = []
+    // The innermost ones were added first.
+    while response is .WithWarnings { response: inner, warnings: more } {
+        let all = more.clone()
+        for w in warnings { all.push(w.clone()) }
+        warnings = all
+        response = inner.get().clone()
+    }
+    if !warnings.is_empty() { start.push(",\"warnings\":${std.json.encode(warnings)}") }
+    .Some(match response {
         .Allowed => "$start,\"allowed\":true}}",
-        .Warn { warnings } => "$start,\"allowed\":true,\"warnings\":${std.json.encode(warnings)}}}",
+        // Taken apart above.
+        .WithWarnings { .. } => "$start,\"allowed\":true}}",
         .Denied { message } => "$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":${std.json.encode(message)}}}}",
         .Patched { object } => {
             let patch = kube.json_patch(q.object, object.json)

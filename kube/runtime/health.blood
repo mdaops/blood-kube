@@ -4,7 +4,7 @@ namespace kube.runtime
 /// `/healthz` and `/readyz` say `ok` while the program can answer, and `/metrics` has the numbers.
 ///
 /// A copy that is waiting to lead counts as ready, or a rollout would wait for it for ever.
-pub layer Endpoints: http.App needs { Metrics } {
+pub layer HealthEndpoints: http.App needs { Metrics } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", 0)?
         b.add(.Get, "/readyz", 1)?
@@ -18,10 +18,10 @@ pub layer Endpoints: http.App needs { Metrics } {
 }
 
 /// Answers on every address at `port` until cancelled.
-pub fn answer(port: u16) needs { Metrics, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { kube.Error } {
+pub fn serve_health(port: u16) needs { Metrics, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { kube.Error } {
     let options = http.ServeOptions { addr: http.ANY_ADDR, max_conns: 100, tick_ms: .Some(250), drain_ms: 1_000 }
     try {
-        provide { Endpoints } { http.serve_with(port, options) { _ => if cancelled() { http.TickAction.Stop } else { http.TickAction.Continue } }? }
+        provide { HealthEndpoints } { http.serve_with(port, options) { _ => if cancelled() { http.TickAction.Stop } else { http.TickAction.Continue } }? }
     } catch {
         std.sys.IoError { .. } => fail kube.Error.Invalid { detail: "can't answer health checks on port $port: is something else using it?" },
         _ => fail kube.Error.Invalid { detail: "the health pages clash" },

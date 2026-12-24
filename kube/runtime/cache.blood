@@ -6,7 +6,7 @@ namespace kube.runtime
 
 /// Workers share it. Taking the contents out of the channel is the lock, held only to copy out what's
 /// asked for.
-pub struct Cache { priv kinds: std.sync.Channel<Vec<Kept>>, priv shared: Option<SharedCache> }
+pub struct Cache { priv kinds: std.sync.Channel<Vec<Kept>>, priv shared: Option<SharedInformers> }
 
 /// Everything one watch keeps.
 priv struct Kept {
@@ -44,7 +44,7 @@ priv fn kinds_of(watches: Vec<Watch>, slots: Vec<Option<u64>>) -> std.sync.Chann
 /// Only for one from `Cache.load`: `run` and `Workers` look after their own.
 pub fn Cache.close(move cache: Cache) {
     let Cache { kinds, shared } = move cache
-    if move shared is .Some(s) { SharedCache.close(move s) }
+    if move shared is .Some(s) { SharedInformers.close(move s) }
     std.sync.Channel.release(move kinds)
 }
 
@@ -62,7 +62,7 @@ pub fn Cache.load<K>(c: Controller<K>) -> Cache needs { kube.Server } fails { ku
         lists.push((w.resource.clone(), list.items.clone()))
     }
     let cache = new_cache(watches)?
-    for l in lists { let _ = take_in(cache, l.0, .Listed(l.1.clone()), c.api.resource) }
+    for l in lists { let _ = take_in(cache, l.0, .Restarted(l.1.clone()), c.api.resource) }
     cache
 }
 
@@ -122,7 +122,7 @@ priv fn is_loaded(cache: Cache) -> bool {
 }
 
 /// Takes in a change, and returns every `K` that it concerns.
-priv fn take_in(cache: Cache, resource: kube.ResourceType, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+priv fn take_in(cache: Cache, resource: kube.ResourceType, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
     let kinds: Vec<Kept> = cache.kinds.recv() ?? []
     let touched: Vec<str> = []
     for i in 0..kinds.len() { if kinds[i].watch.resource == resource { touched = kinds[i].take_in(seen, kind) } }
@@ -130,9 +130,9 @@ priv fn take_in(cache: Cache, resource: kube.ResourceType, seen: Seen<kube.Dynam
     touched
 }
 
-priv fn Kept.take_in(mut k: Kept, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+priv fn Kept.take_in(mut k: Kept, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
     match seen {
-        .Listed { objects } => {
+        .Restarted { objects } => {
             k.objects = Map.new()
             if k.slot.is_none() { for x in objects { k.objects.insert(name_of(x.metadata()), x.clone()) } }
             k.listed = true
@@ -141,12 +141,12 @@ priv fn Kept.take_in(mut k: Kept, seen: Seen<kube.Dynamic>, kind: kube.ResourceT
             for child in k.links.keys() { if k.links.lookup(child) is .Some(to) { k.link(child, to) } }
             touched
         },
-        .Changed { object } => {
+        .Applied { object } => {
             let child = name_of(object.metadata())
             if k.slot.is_none() { k.objects.insert(child.clone(), object.clone()) }
             k.move_link(child, seen, kind)
         },
-        .Gone { object } => {
+        .Deleted { object } => {
             let child = name_of(object.metadata())
             let _ = k.objects.remove(child)
             k.move_link(child, seen, kind)
@@ -155,7 +155,7 @@ priv fn Kept.take_in(mut k: Kept, seen: Seen<kube.Dynamic>, kind: kube.ResourceT
 }
 
 /// Updates the links of the one object that `seen` is about.
-priv fn Kept.move_link(mut k: Kept, child: str, seen: Seen<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+priv fn Kept.move_link(mut k: Kept, child: str, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
     let old = k.links.lookup(child)
     let touched = relink(mut k.links, seen, k.watch.to, kind)
     let now = k.links.lookup(child)

@@ -1,7 +1,7 @@
 /// One cache for several controllers, on the in-memory server and a simulated clock.
 namespace kube.runtime
 
-priv fn secrets_kept() -> Keep { Keep { resource: secret_type(), ns: .Some("d") } }
+priv fn secrets_kept() -> Informer { Informer { resource: secret_type(), ns: .Some("d") } }
 
 priv fn about(selector: str) -> Controller<kube.core.v1.ConfigMap> {
     let w = Watch { resource: secret_type(), selector: Selector { labels: selector.clone() }, to: .Annotation("from"), keep: true }
@@ -10,7 +10,7 @@ priv fn about(selector: str) -> Controller<kube.core.v1.ConfigMap> {
 
 /// Runs one worker that notes, for each look, `WHO NAME=TYPE/N`: the type of the first Secret linked to
 /// it, and how many Secrets there are.
-priv fn noting(who: str, c: Controller<kube.core.v1.ConfigMap>, shared: SharedCache, notes: std.sync.Channel<str>)
+priv fn noting(who: str, c: Controller<kube.core.v1.ConfigMap>, shared: SharedInformers, notes: std.sync.Channel<str>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     let all: Workers<kube.core.v1.ConfigMap> = Workers.open_sharing(c, shared)?
     defer Workers.close(move all)
@@ -49,8 +49,8 @@ priv fn wait_s(s: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.seco
 test "two controllers hear every change, from one watch" {
     let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move notes)
-    let shared = SharedCache.open([secrets_kept()])?
-    defer SharedCache.close(move shared)
+    let shared = SharedInformers.open([secrets_kept()])?
+    defer SharedInformers.close(move shared)
     let listed: u64 = 0
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
@@ -80,8 +80,8 @@ test "two controllers hear every change, from one watch" {
 test "one that comes later catches up, and one that stops bothers nobody" {
     let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move notes)
-    let shared = SharedCache.open([secrets_kept()])?
-    defer SharedCache.close(move shared)
+    let shared = SharedInformers.open([secrets_kept()])?
+    defer SharedInformers.close(move shared)
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
         let secrets: kube.Api<kube.core.v1.Secret> = kube.Api.namespaced("d")
@@ -106,8 +106,8 @@ test "one that comes later catches up, and one that stops bothers nobody" {
 test "a watch that isn't quite the same is a watch of its own" {
     let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move notes)
-    let shared = SharedCache.open([secrets_kept()])?
-    defer SharedCache.close(move shared)
+    let shared = SharedInformers.open([secrets_kept()])?
+    defer SharedInformers.close(move shared)
     let listed: u64 = 0
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
         let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
@@ -131,10 +131,10 @@ test "a watch that isn't quite the same is a watch of its own" {
 test "a type that can't be listed stops the watch, and keeping one twice is refused" {
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null } {
         let refused = false
-        try { SharedCache.close(SharedCache.open([secrets_kept(), secrets_kept()])?) } catch { _ => refused = true }
+        try { SharedInformers.close(SharedInformers.open([secrets_kept(), secrets_kept()])?) } catch { _ => refused = true }
         assert refused
-        let shared = SharedCache.open([secrets_kept()])?
-        defer SharedCache.close(move shared)
+        let shared = SharedInformers.open([secrets_kept()])?
+        defer SharedInformers.close(move shared)
         kube.Server.MemoryControl.fail_next(403, "Forbidden")
         let end: Result<(), kube.Error> = try shared.watch()
         assert end is .Err(.Api { code: 403, .. })

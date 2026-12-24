@@ -1,12 +1,12 @@
 /// List, watch, and start over when needed, for ever.
 namespace kube.runtime
 
-pub enum Seen<K> {
+pub enum Event<K> {
     /// Everything there is. Anything not in it is gone.
-    Listed { objects: Vec<K> },
+    Restarted { objects: Vec<K> },
     /// Added or modified.
-    Changed { object: K },
-    Gone { object: K },
+    Applied { object: K },
+    Deleted { object: K },
 }
 
 @derive(Eq)
@@ -17,7 +17,7 @@ pub struct Selector { pub labels: str = "", pub fields: str = "" }
 /// A dropped watch resumes where it left off and an expired one lists again. Until the first list
 /// works, a refusal such as 403 or 404 fails: the permissions or the type are probably missing.
 /// After that it's logged and retried, because it did work once.
-pub fn follow<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, on_seen: |Seen<K>| -> ())
+pub fn watcher<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, on_event: |Event<K>| -> ())
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
     let version = ""
     let synced = false
@@ -25,7 +25,7 @@ pub fn follow<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector:
     loop {
         let before = version.clone()
         let wait: u64 = try {
-            follow_once(api, selector, mut version, on_seen)?
+            follow_once(api, selector, mut version, on_event)?
             1_000
         } catch {
             e => {
@@ -44,23 +44,23 @@ pub fn follow<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector:
     }
 }
 
-priv fn follow_once<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, mut version: str, on_seen: |Seen<K>| -> ())
+priv fn follow_once<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, mut version: str, on_event: |Event<K>| -> ())
     needs { kube.Server, std.tasks.Tasks } fails { kube.Error } {
     if version.is_empty() {
         let list = api.list_all(kube.ListOptions { label_selector: selector.labels.clone(), field_selector: selector.fields.clone(), ..std.Default.default() })?
         version = list.metadata.resource_version.clone()
-        on_seen(.Listed(move list.items))
+        on_event(.Restarted(move list.items))
     }
     let options = kube.WatchOptions { resource_version: version.clone(), label_selector: selector.labels.clone(), field_selector: selector.fields.clone() }
     let _ = api.watch(options) { e =>
         // Move on only after the callback has the object, so nothing is skipped.
         match e {
             .Added { object } | .Modified { object } => {
-                on_seen(.Changed(object.clone()))
+                on_event(.Applied(object.clone()))
                 version = object.metadata().resource_version.clone()
             },
             .Deleted { object } => {
-                on_seen(.Gone(object.clone()))
+                on_event(.Deleted(object.clone()))
                 version = object.metadata().resource_version.clone()
             },
             .Bookmark { resource_version } => version = resource_version.clone(),

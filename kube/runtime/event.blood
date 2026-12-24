@@ -3,7 +3,7 @@ namespace kube.runtime
 
 /// Records that something happened to an object. The same message again raises its count. A failure
 /// is only logged, because a note is never worth stopping work for.
-pub fn record(kind: kube.ResourceType, about: kube.ObjectMeta, by: str, warning: bool, reason: str, message: str)
+pub fn publish_event(kind: kube.ResourceType, about: kube.ObjectMeta, by: str, warning: bool, reason: str, message: str)
     needs { kube.Server, std.sys.Clock, std.Log } {
     try { write_event(kind, about, by, warning, reason, message)? } catch { e => std.Log.warn("recording $reason: ${e.describe()}") }
 }

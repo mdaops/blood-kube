@@ -293,7 +293,7 @@ priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
 
 priv fn only_maps() needs { Uses } fails { kube.Error } {
     let shared = namespaces_kept()?
-    defer kube.runtime.SharedCache.close(move shared)
+    defer kube.runtime.SharedInformers.close(move shared)
     let _ = std.tasks.all_n<(), kube.Error>(2, 2) { i => if i == 0 { try shared.watch() } else { try share<kube.core.v1.ConfigMap>(rules(), shared) } }?
 }
 

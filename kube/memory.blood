@@ -189,7 +189,7 @@ priv fn Store.answer(mut s: Store, req: Request) -> Reply {
     s.requests.push("${verb_name(req.verb)} ${req.path}")
     if s.take_fault() is .Some(reply) { return reply.clone() }
     let .Some(t) = Target.parse(req.path) else { return status(404, "NotFound", "no such path") }
-    if t.sub == "scale" { return s.scale(t, req) }
+    if t.sub == "scale" { return s.get_scale(t, req) }
     if t.sub == "eviction" { return s.remove(Target { sub: "", ..t.clone() }, Request { verb: .Delete, path: "" }) }
     if t.sub == "log" { return status(404, "NotFound", "the in-memory server runs no containers, so it has no logs") }
     if req.verb == .Get { return if t.name.is_empty() { s.list(t, req) } else { s.read(t) } }
@@ -206,7 +206,7 @@ priv fn Store.answer(mut s: Store, req: Request) -> Reply {
 }
 
 /// The `scale` view of an object, whose `spec.replicas` it reads and writes.
-priv fn Store.scale(mut s: Store, t: Target, req: Request) -> Reply {
+priv fn Store.get_scale(mut s: Store, t: Target, req: Request) -> Reply {
     let whole = Target { sub: "", ..t.clone() }
     if req.verb == .MergePatch {
         let patch = std.json.decode<std.json.Value>(req.body) ?? std.json.Value.Null

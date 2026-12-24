@@ -45,14 +45,14 @@ priv fn pods(ns: str) -> Vec<str> needs { kube.Server, std.sys.Clock } fails { k
     let out: Vec<str> = []
     let talk: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
     let all: kube.Api<kube.core.v1.Pod> = kube.Api.namespaced(ns)
-    let before = talk.scale("talk")?
+    let before = talk.get_scale("talk")?
     out.push("copies: ${before.spec.replicas}")
     let mine = all.list_all(kube.ListOptions { label_selector: before.status.selector.clone(), ..std.Default.default() })?.items
     if mine.is_empty() { fail .Invalid { detail: "talk has no pods" } }
     let name = mine[0].metadata.name.clone()
     out.push("last line: ${all.logs(name, kube.LogOptions { tail: .Some(1) })?.trim()}")
     let heard: u64 = 0
-    let end = all.follow_logs(name, kube.LogOptions { tail: .Some(0) }) { line =>
+    let end = all.log_stream(name, kube.LogOptions { tail: .Some(0) }) { line =>
         if line == "tick" { heard += 1 }
         heard < 3
     }?

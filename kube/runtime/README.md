@@ -13,18 +13,18 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 | `For`, `Owns`, `Watches` | `api`, `owns`, `watches` | [`controller.blood`](controller.blood) |
 | `MaxConcurrentReconciles` | `Workers` | [`controller.blood`](controller.blood) |
 | work queue | | [`queue.blood`](queue.blood) |
-| `SetControllerReference` | `controlled_by` | [`controller.blood`](controller.blood) |
-| `controllerutil` finalizers | `finalized` | [`finalizer.blood`](finalizer.blood) |
-| leader election | `elected` | [`leader.blood`](leader.blood) |
+| `SetControllerReference` | `controller_reference` | [`controller.blood`](controller.blood) |
+| `controllerutil` finalizers | `finalizer` | [`finalizer.blood`](finalizer.blood) |
+| leader election | `run_leader_election` | [`leader_election.blood`](leader_election.blood) |
 | `Manager`, `SetupSignalHandler` | `serve` | [`serve.blood`](serve.blood) |
-| `EventRecorder` | `record` | [`event.blood`](event.blood) |
-| informer | `follow` | [`follow.blood`](follow.blood) |
+| `EventRecorder` | `publish_event` | [`event.blood`](event.blood) |
+| informer | `watcher` | [`watcher.blood`](watcher.blood) |
 | Prometheus metrics | `Metrics` | [`metrics.blood`](metrics.blood) |
-| `healthz`, metrics server | `serve(e, .Some(8080))` | [`endpoints.blood`](endpoints.blood) |
+| `healthz`, metrics server | `serve(config, .Some(8080))` | [`health.blood`](health.blood) |
 | admission webhooks, `admission.Handler` | `Admission`, `serve_with_webhooks` | [`admission.blood`](admission.blood) |
-| client QPS and burst | `Limited` | [`limit.blood`](limit.blood) |
+| client QPS and burst | `RateLimiter` | [`rate_limiter.blood`](rate_limiter.blood) |
 | lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
-| shared informer factory | `SharedCache` | [`shared.blood`](shared.blood) |
+| shared informer factory | `SharedInformers` | [`informers.blood`](informers.blood) |
 
 ## How it behaves
 
@@ -45,7 +45,8 @@ Blood can't run a caller's closure in several tasks, so you start the tasks, and
 ```rust
 let all = kube.runtime.Workers.open(c)?
 defer kube.runtime.Workers.close(move all)
-std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+let max_concurrent_reconciles: u64 = 4
+std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
 ```
 
 Number 0 also does the watching, so there must be one.
@@ -76,8 +77,8 @@ cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads t
 Two controllers that keep the same type can watch and store it once:
 
 ```rust
-let shared = kube.runtime.SharedCache.open([kube.runtime.Keep { resource: namespace_type }])?
-defer kube.runtime.SharedCache.close(move shared)
+let shared = kube.runtime.SharedInformers.open([kube.runtime.Informer { resource: namespace_type }])?
+defer kube.runtime.SharedInformers.close(move shared)
 ```
 
 Run `shared.watch()` in a task next to the controllers, and open each one with `Workers.open_sharing(c, shared)`. Without
@@ -89,7 +90,7 @@ namespace, and `reconcile` reads it in the same way. [`examples/sync`](../../exa
 ```rust
 provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
     kube.runtime.serve(election, .Some(8080)) {
-        // `work` provides `kube.runtime.Limited(20, 30, 5)` around its controllers
+        // `work` provides `kube.runtime.RateLimiter(20, 30, 5)` around its controllers
         try work()
     }?
 }
@@ -102,7 +103,7 @@ provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.L
   `workqueue_depth`,
   `leader_election_master_status` and `rest_client_requests_total`. Add your own through `Metrics`. Provide
   `Metrics.Null` to keep none.
-- `Limited(per_second, burst, retries)` spaces calls out, waits when the server is busy, and retries reads whose
+- `RateLimiter(qps, burst, retries)` spaces calls out, waits when the server is busy, and retries reads whose
   connection failed. Keep the election outside it.
 
 ## Admission webhooks
@@ -120,7 +121,7 @@ layer Rules: kube.runtime.Admission {
 }
 ```
 
-The responses are `.Allowed`, `.Denied`, `.Warn` and `.Patched`. `req.patched` sends only what you changed, so fields your
+The responses are `.Allowed`, `.Denied` and `.Patched`, and `with_warnings` adds warnings to any of them. `req.patched` sends only what you changed, so fields your
 type doesn't know about stay. Provide the layer around `serve_with_webhooks(election, port, .Some(WebhookOptions {}), work)`, which
 serves on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
 
@@ -138,9 +139,9 @@ Use limits in the CRD (`@kube.Schema`) where they will do. Those work even when 
 
 ## Leader election
 
-Two copies never lead at once: [`leader_proof_tests.blood`](leader_proof_tests.blood) proves it for a model of the
+Two copies never lead at once: [`leader_election_proof_tests.blood`](leader_election_proof_tests.blood) proves it for a model of the
 election that uses the real timing decisions, and lists what it takes for granted. In practice, keep the gap between
-`renew_deadline_ms` and `lease_ms` longer than your work takes to stop once it's cancelled. The defaults leave 5 seconds.
+`renew_deadline_ms` and `lease_duration_ms` longer than your work takes to stop once it's cancelled. The defaults leave 5 seconds.
 
 ## Testing
 

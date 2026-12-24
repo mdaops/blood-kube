@@ -15,14 +15,14 @@ priv fn pods() -> Api<kube.core.v1.Pod> { Api.namespaced("default") }
 test "scaling changes the object itself, and nothing else in it" {
     provide { kube.Server.Memory } {
         let _ = deployments().create(web())?
-        assert deployments().scale("web")?.spec.replicas == 2
+        assert deployments().get_scale("web")?.spec.replicas == 2
         assert deployments().set_scale("web", 5)?.spec.replicas == 5
         assert deployments().set_scale("web", 0)?.spec.replicas == 0
         let _ = deployments().patch("web", .Merge("{\"spec\":{\"paused\":true}}"))?
         let _ = deployments().set_scale("web", 3)?
         let now = deployments().get("web")?
         assert now.spec.replicas == .Some(3) && now.spec.paused == .Some(true)
-        assert try { let _ = deployments().scale("none")?; false } catch { e => e.is_not_found() }
+        assert try { let _ = deployments().get_scale("none")?; false } catch { e => e.is_not_found() }
         assert try { let _ = deployments().set_scale("none", 1)?; false } catch { e => e.is_not_found() }
     }
 }

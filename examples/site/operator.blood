@@ -30,7 +30,7 @@ pub fn reconcile(ns: str, req: kube.runtime.Request<demo.Site>) -> kube.runtime.
     // The finalizer means we've cleaned up before a site can go.
     let .Some(site) = req.object else { return .Done }
     let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
-    kube.runtime.finalized(sites, site, FINALIZER, { s => try build(ns, s) }, { s => try Dns.remove(s.spec.host) })?
+    kube.runtime.finalizer(sites, site, FINALIZER, { s => try build(ns, s) }, { s => try Dns.remove(s.spec.host) })?
 }
 
 /// Says what should exist, every time. Apply works out what has to change.
@@ -38,7 +38,7 @@ priv fn build(ns: str, site: demo.Site) -> kube.runtime.Action needs { kube.Serv
     let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced(ns)
     let mine = kube.ApplyOptions { field_manager: "site-operator", force: true }
     let meta = kube.ObjectMeta.named("${site.metadata.name}-config")
-    meta.owner_references.push(kube.runtime.controlled_by(site))
+    meta.owner_references.push(kube.runtime.controller_reference(site))
     let data: Map<str, str> = Map.new()
     data.insert("host", site.spec.host.clone())
     data.insert("replicas", "${site.spec.replicas}")
@@ -60,7 +60,7 @@ priv fn deployment(site: demo.Site) -> kube.apps.v1.Deployment {
     let labels: Map<str, str> = Map.new()
     labels.insert("site", site.metadata.name.clone())
     let meta = kube.ObjectMeta.named(site.metadata.name)
-    meta.owner_references.push(kube.runtime.controlled_by(site))
+    meta.owner_references.push(kube.runtime.controller_reference(site))
     let pod = kube.ObjectMeta.named("")
     pod.labels = labels.clone()
     // A new host changes the pods, so they roll over to it.

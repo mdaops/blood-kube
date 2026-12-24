@@ -61,7 +61,7 @@ pub struct Controller<K> {
 /// the watches `keep`, has been listed, so `.None` means gone, not "not seen yet".
 ///
 /// An object can go while no copy of the program is running. Things linked to it by annotation
-/// still bring it up at the next start. For things outside the cluster, use `finalized`.
+/// still bring it up at the next start. For things outside the cluster, use `finalizer`.
 pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     let all: Workers<K> = Workers.open(c)?
@@ -73,7 +73,7 @@ pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K
 ///
 ///     let all = kube.runtime.Workers.open(c)?
 ///     defer kube.runtime.Workers.close(move all)
-///     std.tasks.all_n<(), kube.Error>(4, 4) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+///     std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
 ///
 /// Two workers never have the same object at once. If it changes while one has it, it comes up again.
 pub struct Workers<K> {
@@ -98,10 +98,10 @@ priv fn empty_desk<K>() -> Desk<K> { Desk { store: Map.new(), queue: Queue.new()
 pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } { open_with(c, new_cache(watches_of(c))?, []) }
 
 /// The same, but reads what it can from `shared`. Whatever that doesn't keep it watches itself.
-pub fn Workers.open_sharing<K: std.Clone + std.Portable>(c: Controller<K>, shared: SharedCache) -> Workers<K> fails { kube.Error } {
+pub fn Workers.open_sharing<K: std.Clone + std.Portable>(c: Controller<K>, shared: SharedInformers) -> Workers<K> fails { kube.Error } {
     let slots: Vec<Option<u64>> = []
     for w in watches_of(c) {
-        slots.push(if w.keep { slot_for(shared, Keep { resource: w.resource.clone(), selector: w.selector.clone(), ns: reach(c.api, w) }) } else { .None })
+        slots.push(if w.keep { slot_for(shared, Informer { resource: w.resource.clone(), selector: w.selector.clone(), ns: reach(c.api, w) }) } else { .None })
     }
     let kinds = kinds_of(watches_of(c), slots)?
     let all = open_with(c, Cache { kinds: move kinds, shared: .Some(share_hub(shared)) }, slots)
@@ -166,7 +166,7 @@ priv enum News<K> {
     /// Something that matters to every object changed.
     AllTouched,
     /// Something changed among the objects of a type that's kept.
-    Kept { resource: kube.ResourceType, seen: Seen<kube.Dynamic>, everyone: bool },
+    Kept { resource: kube.ResourceType, seen: Event<kube.Dynamic>, everyone: bool },
     /// A watcher can't go on.
     Failed { error: kube.Error },
 }
@@ -175,19 +175,19 @@ priv fn key_of(ns: str, name: str) -> str { "$ns/$name" }
 
 priv fn follow_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(all: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let end: Result<(), kube.Error> = try follow<K>(all.c.api, all.c.selector) { seen => tell(all, news_of(seen)) }
+    let end: Result<(), kube.Error> = try watcher<K>(all.c.api, all.c.selector) { seen => tell(all, news_of(seen)) }
     if end is .Err(e) { tell(all, .Failed(e.clone())) }
 }
 
-priv fn news_of<K: kube.Object + std.Clone>(seen: Seen<K>) -> News<K> {
+priv fn news_of<K: kube.Object + std.Clone>(seen: Event<K>) -> News<K> {
     match seen {
-        .Listed { objects } => {
+        .Restarted { objects } => {
             let all: Map<str, K> = Map.new()
             for x in objects { all.insert(name_of(x.metadata()), x.clone()) }
             .All(move all)
         },
-        .Changed { object } => .Put { key: name_of(object.metadata()), object: object.clone() },
-        .Gone { object } => .Gone(name_of(object.metadata())),
+        .Applied { object } => .Put { key: name_of(object.metadata()), object: object.clone() },
+        .Deleted { object } => .Gone(name_of(object.metadata())),
     }
 }
 
@@ -252,7 +252,7 @@ priv fn follow_linked<K: std.Portable>(all: Workers<K>, w: Watch)
     let everyone = w.to is .Everyone
     // Which `K` each object leads to, to notice one deleted while we weren't watching.
     let links: Map<str, str> = Map.new()
-    follow<kube.Dynamic>(kube.Api.dynamic(w.resource, ns), w.selector) { seen =>
+    watcher<kube.Dynamic>(kube.Api.dynamic(w.resource, ns), w.selector) { seen =>
         if w.keep {
             // The worker finds the links itself, so it never queues a `K` before it has the news.
             tell(all, .Kept { resource: w.resource.clone(), seen: seen.clone(), everyone })
@@ -265,10 +265,10 @@ priv fn follow_linked<K: std.Portable>(all: Workers<K>, w: Watch)
 }
 
 /// Updates `links`, and returns every `K` that the change concerns.
-priv fn relink(mut links: Map<str, str>, seen: Seen<kube.Dynamic>, link: Link, kind: kube.ResourceType) -> Vec<str> {
+priv fn relink(mut links: Map<str, str>, seen: Event<kube.Dynamic>, link: Link, kind: kube.ResourceType) -> Vec<str> {
     let out: Vec<str> = []
     match seen {
-        .Listed { objects } => {
+        .Restarted { objects } => {
             let fresh: Map<str, str> = Map.new()
             for x in objects {
                 let m = x.metadata()
@@ -278,7 +278,7 @@ priv fn relink(mut links: Map<str, str>, seen: Seen<kube.Dynamic>, link: Link, k
             for child in fresh.keys() { out.push(fresh.lookup(child) ?? "") }
             links = fresh
         },
-        .Changed { object } => {
+        .Applied { object } => {
             let m = object.metadata()
             let child = name_of(m)
             let now = linked(m, link, kind)
@@ -292,7 +292,7 @@ priv fn relink(mut links: Map<str, str>, seen: Seen<kube.Dynamic>, link: Link, k
                 .None => { let _ = links.remove(child) },
             }
         },
-        .Gone { object } => {
+        .Deleted { object } => {
             let m = object.metadata()
             if links.remove(name_of(m)) is .Some(old) { out.push(old.clone()) } else if linked(m, link, kind) is .Some(key) { out.push(key.clone()) }
         },
@@ -430,7 +430,7 @@ priv fn settle<K>(c: Controller<K>, who: str, mut queue: Queue, key: str, result
 
 /// The reference to put in an object that `owner` creates and controls. Deleting the owner then
 /// deletes the object.
-pub fn controlled_by<K: kube.Object + kube.Resource>(owner: K) -> kube.OwnerReference {
+pub fn controller_reference<K: kube.Object + kube.Resource>(owner: K) -> kube.OwnerReference {
     let m = owner.metadata()
     let r: kube.ResourceType = kube.Resource.resource_type<K>()
     kube.OwnerReference {
