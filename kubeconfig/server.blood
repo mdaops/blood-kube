@@ -6,27 +6,27 @@ priv struct Credentials { token: str, identity: Option<openssl.Identity>, until:
 
 /// Provide `openssl.Sys` around it.
 pub layer Server(move connection: Connection): kube.Server needs { openssl.Sys, kube.Network, std.sys.Process } {
-    let known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>> = std.sync.Shared.new_mutex<Option<Credentials>>(.None)
+    let login_cache: std.sync.Shared<std.sync.Mutex<Option<Credentials>>> = std.sync.Shared.new_mutex<Option<Credentials>>(.None)
     let idle: openssl.Idle = openssl.Idle.new()
     defer openssl.Idle.close(move idle)
 
     fn call(req: kube.Request) -> kube.Reply fails { kube.Error } {
-        let reply = call_once(connection, known, idle, req)?
+        let reply = call_once(connection, login_cache, idle, req)?
         // The cluster may refuse a token early, so log in again and give it one more try.
         if reply.code != 401 || connection.login.is_none() { return reply }
-        forget(known)
-        call_once(connection, known, idle, req)?
+        forget(login_cache)
+        call_once(connection, login_cache, idle, req)?
     }
     fn watch(req: kube.Request, on_line: |str| -> bool) -> kube.WatchEnd fails { kube.Error } {
-        let how = settings(connection, known)?
-        provide { openssl.Tls(how.1.clone()) } { kube.watch_with_tls(how.0, req, on_line)? }
+        let target = settings(connection, login_cache)?
+        provide { openssl.Tls(target.1.clone()) } { kube.watch_with_tls(target.0, req, on_line)? }
     }
 }
 
-priv fn call_once(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>, idle: openssl.Idle, req: kube.Request) -> kube.Reply
+priv fn call_once(connection: Connection, login_cache: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>, idle: openssl.Idle, req: kube.Request) -> kube.Reply
     needs { openssl.Sys, kube.Network, std.sys.Process } fails { kube.Error } {
-    let how = settings(c, known)?
-    provide { openssl.TlsReusing(how.1.clone(), idle) } { call_reusing(how.0, req)? }
+    let target = settings(connection, login_cache)?
+    provide { openssl.TlsReusing(target.1.clone(), idle) } { call_reusing(target.0, req)? }
 }
 
 /// Uses an open connection if there is one. The server can close it just as we send, so a read that
@@ -35,47 +35,47 @@ priv fn call_reusing(config: kube.Config, req: kube.Request) -> kube.Reply needs
     // There's nothing to reuse without TLS.
     if !config.base.starts_with("https://") { return kube.call_with_tls(config, req)? }
     let open = openssl.Reuse.idle()
-    let again = open.is_some() && req.verb == .Get
+    let can_retry = open.is_some() && req.verb == .Get
     let first: Result<(kube.Reply, bool), kube.Error> = try kube.call_and_keep(config, req, move open)
     openssl.Reuse.settle(first is .Ok((_, true)))
     match first {
         .Ok(got) => return got.0.clone(),
-        .Err(e) => if !again || !(e is .Transport { .. }) { fail e.clone() },
+        .Err(err) => if !can_retry || !(err is .Transport { .. }) { fail err.clone() },
     }
     let second: Result<(kube.Reply, bool), kube.Error> = try kube.call_and_keep(config, req, .None)
     openssl.Reuse.settle(second is .Ok((_, true)))
-    match second { .Ok(got) => got.0.clone(), .Err(e) => fail e.clone() }
+    match second { .Ok(got) => got.0.clone(), .Err(err) => fail err.clone() }
 }
 
-priv fn forget(known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) {
-    std.sync.Shared.with_mutex(known) { mut k => k = .None }
+priv fn forget(login_cache: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) {
+    std.sync.Shared.with_mutex(login_cache) { mut cached => cached = .None }
 }
 
 /// How to connect right now, logging in first if we have to.
-priv fn settings(c: Connection, known: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) -> (kube.Config, openssl.Options)
+priv fn settings(connection: Connection, login_cache: std.sync.Shared<std.sync.Mutex<Option<Credentials>>>) -> (kube.Config, openssl.Options)
     needs { std.sys.Process, std.sys.Clock } fails { kube.Error } {
-    let config = kube.Config { base: c.base.clone(), auth: c.auth.clone() }
-    let .Some(login) = c.login else { return (config, c.tls.clone()) }
-    let have = std.sync.Shared.with_mutex<Option<Credentials>, Option<Credentials>>(known) { mut k => k.clone() }
+    let config = kube.Config { base: connection.base.clone(), auth: connection.auth.clone() }
+    let .Some(login) = connection.login else { return (config, connection.tls.clone()) }
+    let cached = std.sync.Shared.with_mutex<Option<Credentials>, Option<Credentials>>(login_cache) { mut held => held.clone() }
     let now = std.sys.Clock.wall()
-    let fresh: Credentials = match have {
-        .Some(x) if is_fresh(x, now) => x.clone(),
+    let fresh: Credentials = match cached {
+        .Some(credentials) if is_fresh(credentials, now) => credentials.clone(),
         _ => {
             // Two tasks can both get here. Logging in twice is harmless.
             let made = log_in(login)?
-            std.sync.Shared.with_mutex(known) { mut k => k = .Some(made.clone()) }
+            std.sync.Shared.with_mutex(login_cache) { mut held => held = .Some(made.clone()) }
             made
         },
     }
     if !fresh.token.is_empty() { config.auth = .Token(fresh.token.clone()) }
-    let tls = c.tls.clone()
+    let tls = connection.tls.clone()
     if fresh.identity.is_some() { tls.identity = fresh.identity.clone() }
     (config, tls)
 }
 
 /// Good for another minute at least. Credentials with no expiry last as long as the program.
-priv fn is_fresh(c: Credentials, now: std.time.Timestamp) -> bool {
-    match c.until { .Some(t) => t.ns - now.ns > 60_000_000_000, .None => true }
+priv fn is_fresh(credentials: Credentials, now: std.time.Timestamp) -> bool {
+    match credentials.until { .Some(until) => until.ns - now.ns > 60_000_000_000, .None => true }
 }
 
 @derive(std.Json)
@@ -92,10 +92,10 @@ priv struct ExecStatus {
 priv fn log_in(login: Login) -> Credentials needs { std.sys.Process } fails { kube.Error } {
     // `env` adds these to our own environment.
     let cmd = std.sys.command("env")
-    for e in login.env { std.sys.arg(mut cmd, e) }
+    for variable in login.env { std.sys.arg(mut cmd, variable) }
     std.sys.arg(mut cmd, "KUBERNETES_EXEC_INFO={\"kind\":\"ExecCredential\",\"apiVersion\":\"${login.api_version}\",\"spec\":{\"interactive\":false}}")
     std.sys.arg(mut cmd, login.program)
-    for a in login.args { std.sys.arg(mut cmd, a) }
+    for argument in login.args { std.sys.arg(mut cmd, argument) }
     // Its complaints are for the person watching.
     cmd.stderr = .Inherit
     cmd.timeout_ns = 60_000_000_000
@@ -107,13 +107,13 @@ priv fn log_in(login: Login) -> Credentials needs { std.sys.Process } fails { ku
 }
 
 priv fn credentials(got: ExecCredential, program: str) -> Credentials fails { kube.Error } {
-    let .Some(s) = got.status else { fail .Invalid { detail: "the login command $program gave no credentials" } }
-    if s.certificate.is_empty() != s.key.is_empty() || (s.token.is_empty() && s.certificate.is_empty()) {
+    let .Some(status) = got.status else { fail .Invalid { detail: "the login command $program gave no credentials" } }
+    if status.certificate.is_empty() != status.key.is_empty() || (status.token.is_empty() && status.certificate.is_empty()) {
         fail .Invalid { detail: "the login command $program gave no usable credentials" }
     }
-    let until: Option<std.time.Timestamp> = if s.until.is_empty() { .None } else {
-        .Some(try { std.time.parse_rfc3339(s.until)? } catch { _ => fail kube.Error.Decode { detail: "the login command $program gave an expiry that isn't a time" } })
+    let until: Option<std.time.Timestamp> = if status.until.is_empty() { .None } else {
+        .Some(try { std.time.parse_rfc3339(status.until)? } catch { _ => fail kube.Error.Decode { detail: "the login command $program gave an expiry that isn't a time" } })
     }
-    let identity: Option<openssl.Identity> = if s.certificate.is_empty() { .None } else { .Some(openssl.Identity { certificate: s.certificate.clone(), key: s.key.clone() }) }
-    Credentials { token: s.token.clone(), identity, until }
+    let identity: Option<openssl.Identity> = if status.certificate.is_empty() { .None } else { .Some(openssl.Identity { certificate: status.certificate.clone(), key: status.key.clone() }) }
+    Credentials { token: status.token.clone(), identity, until }
 }

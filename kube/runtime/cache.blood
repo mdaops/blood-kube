@@ -28,13 +28,13 @@ priv fn new_cache(watches: Vec<Watch>) -> Cache fails { kube.Error } { Cache { k
 priv fn kinds_of(watches: Vec<Watch>, slots: Vec<Option<u64>>) -> std.sync.Channel<Vec<Kept>> fails { kube.Error } {
     let kinds: Vec<Kept> = []
     for i in 0..watches.len() {
-        let w = watches[i].clone()
-        if !w.keep { continue }
-        for k in kinds {
+        let watch = watches[i].clone()
+        if !watch.keep { continue }
+        for kept in kinds {
             // With two, a read couldn't tell which selector it was about.
-            if k.watch.resource == w.resource { fail .Invalid { detail: "two watches keep ${w.resource.plural}, and only one can" } }
+            if kept.watch.resource == watch.resource { fail .Invalid { detail: "two watches keep ${watch.resource.plural}, and only one can" } }
         }
-        kinds.push(Kept { watch: w.clone(), listed: false, slot: slots.get_cloned(i) ?? .None, objects: Map.new(), links: Map.new(), linked: Map.new() })
+        kinds.push(Kept { watch: watch.clone(), listed: false, slot: slots.get_cloned(i) ?? .None, objects: Map.new(), links: Map.new(), linked: Map.new() })
     }
     let ch: std.sync.Channel<Vec<Kept>> = std.sync.Channel.new(1)
     let _ = ch.send(move kinds)
@@ -44,25 +44,25 @@ priv fn kinds_of(watches: Vec<Watch>, slots: Vec<Option<u64>>) -> std.sync.Chann
 /// Only for one from `Cache.load`: `run` and `Workers` look after their own.
 pub fn Cache.close(move cache: Cache) {
     let Cache { kinds, shared } = move cache
-    if move shared is .Some(s) { SharedInformers.close(move s) }
+    if move shared is .Some(informers) { SharedInformers.close(move informers) }
     std.sync.Channel.release(move kinds)
 }
 
 /// What the watches of `c` would keep, read from the server once. For calling a `reconcile` on its
 /// own in a test: `run` fills its own.
-pub fn Cache.load<K>(c: Controller<K>) -> Cache needs { kube.Server } fails { kube.Error } {
-    let watches = watches_of(c)
+pub fn Cache.load<K>(controller: Controller<K>) -> Cache needs { kube.Server } fails { kube.Error } {
+    let watches = watches_of(controller)
     // Read everything first, so nothing can fail once the cache is open.
     let lists: Vec<(kube.ResourceType, Vec<kube.Dynamic>)> = []
-    for w in watches {
-        if !w.keep { continue }
-        let list = kube.Api.dynamic(w.resource, reach(c.api, w)).list_all(kube.ListOptions {
-            label_selector: w.selector.labels.clone(), field_selector: w.selector.fields.clone(), ..std.Default.default()
+    for watch in watches {
+        if !watch.keep { continue }
+        let list = kube.Api.dynamic(watch.resource, namespace_to_watch(controller.api, watch)).list_all(kube.ListOptions {
+            label_selector: watch.selector.labels.clone(), field_selector: watch.selector.fields.clone(), ..std.Default.default()
         })?
-        lists.push((w.resource.clone(), list.items.clone()))
+        lists.push((watch.resource.clone(), list.items.clone()))
     }
     let cache = new_cache(watches)?
-    for l in lists { let _ = take_in(cache, l.0, .Restarted(l.1.clone()), c.api.resource) }
+    for found in lists { let _ = update(cache, found.0, .Restarted(found.1.clone()), controller.api.resource) }
     cache
 }
 
@@ -77,15 +77,15 @@ pub fn Cache.get<T: kube.Resource + std.Json>(cache: Cache, ns: str, name: str) 
 pub fn Cache.list<T: kube.Resource + std.Json>(cache: Cache) -> Vec<T> fails { kube.Error } {
     let out: Vec<T> = []
     let found = read(cache, kube.Resource.resource_type<T>()) { _ => .None }?
-    for x in found { out.push(x.read<T>()?) }
+    for object in found { out.push(object.read<T>()?) }
     out
 }
 
 /// The objects whose `Link` leads to the `K` with this namespace and name.
 pub fn Cache.linked<T: kube.Resource + std.Json>(cache: Cache, ns: str, name: str) -> Vec<T> fails { kube.Error } {
     let out: Vec<T> = []
-    let found = read(cache, kube.Resource.resource_type<T>()) { k => .Some(k.linked.lookup(key_of(ns, name)) ?? []) }?
-    for x in found { out.push(x.read<T>()?) }
+    let found = read(cache, kube.Resource.resource_type<T>()) { kept => .Some(kept.linked.lookup(key_of(ns, name)) ?? []) }?
+    for object in found { out.push(object.read<T>()?) }
     out
 }
 
@@ -99,15 +99,15 @@ priv fn read(cache: Cache, resource: kube.ResourceType, look: |Kept| -> Option<V
     let slot: Option<u64> = .None
     let keys: Option<Vec<str>> = .None
     let out: Vec<kube.Dynamic> = []
-    for k in kinds {
-        if k.watch.resource != resource { continue }
+    for kept in kinds {
+        if kept.watch.resource != resource { continue }
         known = true
-        slot = k.slot
-        keys = look(k)
-        if slot.is_none() { for key in keys ?? k.objects.keys() { if k.objects.lookup(key) is .Some(x) { out.push(x) } } }
+        slot = kept.slot
+        keys = look(kept)
+        if slot.is_none() { for key in keys ?? kept.objects.keys() { if kept.objects.lookup(key) is .Some(object) { out.push(object) } } }
     }
     let _ = cache.kinds.send(move kinds)
-    if slot is .Some(at) { if cache.shared is .Some(s) { return fetch(s, at, keys) } }
+    if slot is .Some(at) { if cache.shared is .Some(informers) { return fetch(informers, at, keys) } }
     if known { return out }
     fail .Invalid { detail: "the cache doesn't hold ${resource.plural}: add a watch for them with `keep: true`" }
 }
@@ -116,61 +116,61 @@ priv fn read(cache: Cache, resource: kube.ResourceType, look: |Kept| -> Option<V
 priv fn is_loaded(cache: Cache) -> bool {
     let kinds: Vec<Kept> = cache.kinds.recv() ?? []
     let all = true
-    for k in kinds { if !k.listed { all = false } }
+    for kept in kinds { if !kept.listed { all = false } }
     let _ = cache.kinds.send(move kinds)
     all
 }
 
 /// Takes in a change, and returns every `K` that it concerns.
-priv fn take_in(cache: Cache, resource: kube.ResourceType, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+priv fn update(cache: Cache, resource: kube.ResourceType, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
     let kinds: Vec<Kept> = cache.kinds.recv() ?? []
     let touched: Vec<str> = []
-    for i in 0..kinds.len() { if kinds[i].watch.resource == resource { touched = kinds[i].take_in(seen, kind) } }
+    for i in 0..kinds.len() { if kinds[i].watch.resource == resource { touched = kinds[i].update(seen, kind) } }
     let _ = cache.kinds.send(move kinds)
     touched
 }
 
-priv fn Kept.take_in(mut k: Kept, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+priv fn Kept.update(mut kept: Kept, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
     match seen {
         .Restarted { objects } => {
-            k.objects = Map.new()
-            if k.slot.is_none() { for x in objects { k.objects.insert(name_of(x.metadata()), x.clone()) } }
-            k.listed = true
-            let touched = relink(mut k.links, seen, k.watch.to, kind)
-            k.linked = Map.new()
-            for child in k.links.keys() { if k.links.lookup(child) is .Some(to) { k.link(child, to) } }
+            kept.objects = Map.new()
+            if kept.slot.is_none() { for item in objects { kept.objects.insert(name_of(item.metadata()), item.clone()) } }
+            kept.listed = true
+            let touched = relink(mut kept.links, seen, kept.watch.to, kind)
+            kept.linked = Map.new()
+            for child in kept.links.keys() { if kept.links.lookup(child) is .Some(to) { kept.link(child, to) } }
             touched
         },
         .Applied { object } => {
             let child = name_of(object.metadata())
-            if k.slot.is_none() { k.objects.insert(child.clone(), object.clone()) }
-            k.move_link(child, seen, kind)
+            if kept.slot.is_none() { kept.objects.insert(child.clone(), object.clone()) }
+            kept.move_link(child, seen, kind)
         },
         .Deleted { object } => {
             let child = name_of(object.metadata())
-            let _ = k.objects.remove(child)
-            k.move_link(child, seen, kind)
+            let _ = kept.objects.remove(child)
+            kept.move_link(child, seen, kind)
         },
     }
 }
 
 /// Updates the links of the one object that `seen` is about.
-priv fn Kept.move_link(mut k: Kept, child: str, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
-    let old = k.links.lookup(child)
-    let touched = relink(mut k.links, seen, k.watch.to, kind)
-    let now = k.links.lookup(child)
+priv fn Kept.move_link(mut kept: Kept, child: str, seen: Event<kube.Dynamic>, kind: kube.ResourceType) -> Vec<str> {
+    let old = kept.links.lookup(child)
+    let touched = relink(mut kept.links, seen, kept.watch.to, kind)
+    let now = kept.links.lookup(child)
     if old != now {
         if old is .Some(from) {
-            let rest = (k.linked.lookup(from) ?? []).filter { x => x != child }
-            if rest.is_empty() { let _ = k.linked.remove(from) } else { k.linked.insert(from.clone(), rest) }
+            let rest = (kept.linked.lookup(from) ?? []).filter { other => other != child }
+            if rest.is_empty() { let _ = kept.linked.remove(from) } else { kept.linked.insert(from.clone(), rest) }
         }
-        if now is .Some(to) { k.link(child, to) }
+        if now is .Some(to) { kept.link(child, to) }
     }
     touched
 }
 
-priv fn Kept.link(mut k: Kept, child: str, to: str) {
-    let all = k.linked.lookup(to) ?? []
+priv fn Kept.link(mut kept: Kept, child: str, to: str) {
+    let all = kept.linked.lookup(to) ?? []
     all.push(child.clone())
-    k.linked.insert(to.clone(), all)
+    kept.linked.insert(to.clone(), all)
 }

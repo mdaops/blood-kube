@@ -1,36 +1,36 @@
 /// JSON helpers, and selectors for the in-memory server.
 namespace kube
 
-priv fn field_of(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match v.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None }
+priv fn field_of(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value.get_view(key) { .Some(found) => .Some(found.to_owned()), .None => .None }
 }
 
 /// `v.a.b`
-priv fn at(v: std.json.Value, a: str, b: str) -> Option<std.json.Value> {
-    match v.get_view(a) { .Some(x) => field_of(x, b), .None => .None }
+priv fn at(value: std.json.Value, outer: str, inner: str) -> Option<std.json.Value> {
+    match value.get_view(outer) { .Some(found) => field_of(found, inner), .None => .None }
 }
 
 /// `v.a.b` as text, or empty.
-priv fn text_at(v: std.json.Value, a: str, b: str) -> str {
-    match at(v, a, b) { .Some(x) => x.as_str() ?? "", .None => "" }
+priv fn text_at(value: std.json.Value, outer: str, inner: str) -> str {
+    match at(value, outer, inner) { .Some(found) => found.as_str() ?? "", .None => "" }
 }
 
-priv fn keys_of(v: std.json.Value) -> Vec<str> {
+priv fn keys_of(value: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    if value is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
     out
 }
 
 /// A copy of `v` with `key` set, keeping its place if it was there.
-priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+priv fn with(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
     let keys: buf<str> = std.buf.new()
     let values: buf<std.json.Value> = std.buf.new()
     let placed = false
-    for k in keys_of(v) {
-        let mine = k == key
+    for other in keys_of(object) {
+        let mine = other == key
         placed = placed || mine
-        values.push(if mine { value.clone() } else { field_of(v, k) ?? .Null })
-        keys.push(k.clone())
+        values.push(if mine { value.clone() } else { field_of(object, other) ?? .Null })
+        keys.push(other.clone())
     }
     if !placed {
         keys.push(key.clone())
@@ -39,34 +39,34 @@ priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Val
     .Object { keys, values }
 }
 
-priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+priv fn without(value: std.json.Value, key: str) -> std.json.Value {
     let keys: buf<str> = std.buf.new()
     let values: buf<std.json.Value> = std.buf.new()
-    for k in keys_of(v) {
-        if k == key { continue }
-        values.push(field_of(v, k) ?? .Null)
-        keys.push(k.clone())
+    for other in keys_of(value) {
+        if other == key { continue }
+        values.push(field_of(value, other) ?? .Null)
+        keys.push(other.clone())
     }
     .Object { keys, values }
 }
 
 priv fn empty_object() -> std.json.Value { without(.Null, "") }
 
-priv fn with_meta(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
-    with(v, "metadata", with(field_of(v, "metadata") ?? empty_object(), key, value))
+priv fn with_meta(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    with(object, "metadata", with(field_of(object, "metadata") ?? empty_object(), key, value))
 }
 
-priv fn without_meta(v: std.json.Value, key: str) -> std.json.Value {
-    with(v, "metadata", without(field_of(v, "metadata") ?? empty_object(), key))
+priv fn without_meta(value: std.json.Value, key: str) -> std.json.Value {
+    with(value, "metadata", without(field_of(value, "metadata") ?? empty_object(), key))
 }
 
 /// RFC 7386: `null` removes, objects merge, and anything else replaces.
 priv fn merged(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
     if !patch.is_object() { return patch.clone() }
     let out = if base.is_object() { base.clone() } else { empty_object() }
-    for k in keys_of(patch) {
-        let p = field_of(patch, k) ?? .Null
-        out = if p.is_null() { without(out, k) } else { with(out, k, merged(field_of(out, k) ?? .Null, p)) }
+    for key in keys_of(patch) {
+        let change = field_of(patch, key) ?? .Null
+        out = if change.is_null() { without(out, key) } else { with(out, key, merged(field_of(out, key) ?? .Null, change)) }
     }
     out
 }
@@ -75,9 +75,9 @@ priv fn merged(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
 priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
     if a.is_object() && b.is_object() {
         if a.len() != b.len() { return false }
-        for k in keys_of(a) {
-            let .Some(y) = field_of(b, k) else { return false }
-            if !same(field_of(a, k) ?? .Null, y) { return false }
+        for key in keys_of(a) {
+            let .Some(other) = field_of(b, key) else { return false }
+            if !same(field_of(a, key) ?? .Null, other) { return false }
         }
         return true
     }
@@ -95,16 +95,16 @@ priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
 
 /// The fields an apply claims: everything but the object's identity.
 priv fn owned_part(body: std.json.Value) -> std.json.Value {
-    let v = without(without(body, "apiVersion"), "kind")
-    for k in ["name", "namespace", "uid", "resourceVersion"] { v = without_meta(v, k) }
-    v
+    let owned = without(without(body, "apiVersion"), "kind")
+    for key in ["name", "namespace", "uid", "resourceVersion"] { owned = without_meta(owned, key) }
+    owned
 }
 
 /// Whether both set some field, to different values.
 priv fn clash(a: std.json.Value, b: std.json.Value) -> bool {
     if a.is_object() && b.is_object() {
-        for k in keys_of(b) {
-            if field_of(a, k) is .Some(x) { if clash(x, field_of(b, k) ?? .Null) { return true } }
+        for key in keys_of(b) {
+            if field_of(a, key) is .Some(mine) { if clash(mine, field_of(b, key) ?? .Null) { return true } }
         }
         return false
     }
@@ -114,10 +114,10 @@ priv fn clash(a: std.json.Value, b: std.json.Value) -> bool {
 /// `a` without the fields that `b` sets.
 priv fn minus(a: std.json.Value, b: std.json.Value) -> std.json.Value {
     let out = a.clone()
-    for k in keys_of(b) {
-        let .Some(x) = field_of(a, k) else { continue }
-        let y = field_of(b, k) ?? .Null
-        out = if x.is_object() && y.is_object() { with(out, k, minus(x, y)) } else { without(out, k) }
+    for key in keys_of(b) {
+        let .Some(left) = field_of(a, key) else { continue }
+        let right = field_of(b, key) ?? .Null
+        out = if left.is_object() && right.is_object() { with(out, key, minus(left, right)) } else { without(out, key) }
     }
     out
 }
@@ -125,14 +125,14 @@ priv fn minus(a: std.json.Value, b: std.json.Value) -> std.json.Value {
 /// `live` without the fields that were in `before` and are not in `now`.
 priv fn dropped(live: std.json.Value, before: std.json.Value, now: std.json.Value) -> std.json.Value {
     let out = live.clone()
-    for k in keys_of(before) {
-        let .Some(l) = field_of(live, k) else { continue }
-        let b = field_of(before, k) ?? .Null
-        let n = field_of(now, k)
-        if b.is_object() && l.is_object() {
-            out = with(out, k, dropped(l, b, n ?? empty_object()))
-        } else if n.is_none() {
-            out = without(out, k)
+    for key in keys_of(before) {
+        let .Some(current) = field_of(live, key) else { continue }
+        let old = field_of(before, key) ?? .Null
+        let new = field_of(now, key)
+        if old.is_object() && current.is_object() {
+            out = with(out, key, dropped(current, old, new ?? empty_object()))
+        } else if new.is_none() {
+            out = without(out, key)
         }
     }
     out
@@ -142,30 +142,30 @@ priv fn terms(selector: str) -> Vec<str> { if selector.is_empty() { [] } else { 
 
 /// Labels by `=`, `==`, `!=`, `key` and `!key`; fields by name and namespace.
 priv fn supported(label: str, field: str) -> bool {
-    for t in terms(label) { if t.contains("(") || t.contains(")") || t.contains(" ") { return false } }
-    for t in terms(field) { if !t.starts_with("metadata.name=") && !t.starts_with("metadata.namespace=") { return false } }
+    for term in terms(label) { if term.contains("(") || term.contains(")") || term.contains(" ") { return false } }
+    for term in terms(field) { if !term.starts_with("metadata.name=") && !term.starts_with("metadata.namespace=") { return false } }
     true
 }
 
-priv fn selected(v: std.json.Value, label: str, field: str) -> bool {
-    let labels = at(v, "metadata", "labels") ?? empty_object()
-    for t in terms(label) {
-        let negated = t.contains("!=")
-        let parts = t.replace("!=", "=").replace("==", "=").split("=")
+priv fn selected(value: std.json.Value, label: str, field: str) -> bool {
+    let labels = at(value, "metadata", "labels") ?? empty_object()
+    for term in terms(label) {
+        let negated = term.contains("!=")
+        let parts = term.replace("!=", "=").replace("==", "=").split("=")
         if parts.len() == 1 {
-            let absent = t.starts_with("!")
-            let key = if absent { t[1..t.len()].clone() } else { t.clone() }
+            let absent = term.starts_with("!")
+            let key = if absent { term[1..term.len()].clone() } else { term.clone() }
             if field_of(labels, key).is_some() == absent { return false }
             continue
         }
         let found = field_of(labels, parts[0])
-        let equal = if found is .Some(x) { (x.as_str() ?? "") == parts[1] } else { false }
+        let equal = if found is .Some(actual) { (actual.as_str() ?? "") == parts[1] } else { false }
         if equal == negated { return false }
     }
-    for t in terms(field) {
-        let parts = t.split("=")
+    for term in terms(field) {
+        let parts = term.split("=")
         let key = parts[0].replace("metadata.", "")
-        if text_at(v, "metadata", key) != parts[parts.len() - 1] { return false }
+        if text_at(value, "metadata", key) != parts[parts.len() - 1] { return false }
     }
     true
 }
@@ -174,14 +174,14 @@ priv fn selected(v: std.json.Value, label: str, field: str) -> bool {
 priv fn merge_diff(before: std.json.Value, after: std.json.Value) -> std.json.Value {
     if !before.is_object() || !after.is_object() { return after.clone() }
     let out = empty_object()
-    for k in keys_of(after) {
-        let new = field_of(after, k) ?? .Null
-        match field_of(before, k) {
-            .Some(old) => if !same(old, new) { out = with(out, k, merge_diff(old, new)) },
-            .None => out = with(out, k, new),
+    for key in keys_of(after) {
+        let new = field_of(after, key) ?? .Null
+        match field_of(before, key) {
+            .Some(old) => if !same(old, new) { out = with(out, key, merge_diff(old, new)) },
+            .None => out = with(out, key, new),
         }
     }
-    for k in keys_of(before) { if field_of(after, k).is_none() { out = with(out, k, .Null) } }
+    for key in keys_of(before) { if field_of(after, key).is_none() { out = with(out, key, .Null) } }
     out
 }
 
@@ -205,16 +205,16 @@ priv fn patch_steps(a: std.json.Value, b: std.json.Value, path: str, mut steps: 
         if !same(a, b) { steps.push("{\"op\":\"replace\",\"path\":${std.json.encode(path)},\"value\":${b.encode()}}") }
         return
     }
-    for k in keys_of(b) {
+    for key in keys_of(b) {
         // RFC 6901 escapes these two.
-        let at = "$path/${k.replace("~", "~0").replace("/", "~1")}"
-        let new = field_of(b, k) ?? .Null
-        match field_of(a, k) {
+        let at = "$path/${key.replace("~", "~0").replace("/", "~1")}"
+        let new = field_of(b, key) ?? .Null
+        match field_of(a, key) {
             .Some(old) => patch_steps(old, new, at, mut steps),
             .None => steps.push("{\"op\":\"add\",\"path\":${std.json.encode(at)},\"value\":${new.encode()}}"),
         }
     }
-    for k in keys_of(a) {
-        if field_of(b, k).is_none() { steps.push("{\"op\":\"remove\",\"path\":${std.json.encode("$path/${k.replace("~", "~0").replace("/", "~1")}")}}") }
+    for key in keys_of(a) {
+        if field_of(b, key).is_none() { steps.push("{\"op\":\"remove\",\"path\":${std.json.encode("$path/${key.replace("~", "~0").replace("/", "~1")}")}}") }
     }
 }

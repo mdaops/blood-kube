@@ -81,7 +81,7 @@ priv struct Login { program: str, args: Vec<str>, env: Vec<str>, api_version: st
 /// command, connecting runs that command, so only load files you trust.
 pub fn load(context: Option<str>) -> Connection needs { std.sys.Env, std.sys.Fs } fails { kube.Error } {
     let listed = std.sys.Env.var("KUBECONFIG") ?? ""
-    let paths = listed.split(":").filter { p => !p.is_empty() }
+    let paths = listed.split(":").filter { entry => !entry.is_empty() }
     if paths.is_empty() { paths = ["${std.sys.Env.var("HOME") ?? ""}/.kube/config"] }
     let all: File = std.Default.default()
     let found = false
@@ -115,22 +115,22 @@ pub fn from_text(text: str, dir: str, context: Option<str>) -> Connection needs 
 priv fn parse(text: str, path: str) -> File fails { kube.Error } {
     let docs = try { kube.yaml_documents(text)? } catch { _ => fail kube.Error.Decode { detail: "$path isn't valid YAML" } }
     if docs.is_empty() { return std.Default.default() }
-    let f: File = try { std.json.decode<File>(docs[0].encode())? } catch { bad => fail kube.Error.Decode { detail: "$path: ${bad.format()}" } }
+    let file: File = try { std.json.decode<File>(docs[0].encode())? } catch { bad => fail kube.Error.Decode { detail: "$path: ${bad.format()}" } }
     let dir = std.path.parent(path) ?? "."
     // Paths are relative to the file they're in, so settle them before files are merged.
-    for c in mut f.clusters { c.cluster.ca_file = beside(dir, c.cluster.ca_file) }
-    for u in mut f.users {
-        u.user.token_file = beside(dir, u.user.token_file)
-        u.user.cert_file = beside(dir, u.user.cert_file)
-        u.user.key_file = beside(dir, u.user.key_file)
-        if u.user.exec is .Some(x) {
-            let e = x.clone()
+    for cluster in mut file.clusters { cluster.cluster.ca_file = beside(dir, cluster.cluster.ca_file) }
+    for user in mut file.users {
+        user.user.token_file = beside(dir, user.user.token_file)
+        user.user.cert_file = beside(dir, user.user.cert_file)
+        user.user.key_file = beside(dir, user.user.key_file)
+        if user.user.exec is .Some(exec) {
+            let absolute = exec.clone()
             // A bare name is looked up in `PATH`.
-            if e.command.contains("/") { e.command = beside(dir, e.command) }
-            u.user.exec = .Some(e)
+            if absolute.command.contains("/") { absolute.command = beside(dir, absolute.command) }
+            user.user.exec = .Some(absolute)
         }
     }
-    f
+    file
 }
 
 priv fn beside(dir: str, path: str) -> str {
@@ -140,17 +140,17 @@ priv fn beside(dir: str, path: str) -> str {
 /// The first file to name something wins.
 priv fn merge(mut all: File, more: File) {
     if all.current.is_empty() { all.current = more.current.clone() }
-    for c in more.clusters { if !all.clusters.any({ x => x.name == c.name }) { all.clusters.push(c.clone()) } }
-    for u in more.users { if !all.users.any({ x => x.name == u.name }) { all.users.push(u.clone()) } }
-    for c in more.contexts { if !all.contexts.any({ x => x.name == c.name }) { all.contexts.push(c.clone()) } }
+    for cluster in more.clusters { if !all.clusters.any({ other => other.name == cluster.name }) { all.clusters.push(cluster.clone()) } }
+    for user in more.users { if !all.users.any({ other => other.name == user.name }) { all.users.push(user.clone()) } }
+    for cluster in more.contexts { if !all.contexts.any({ other => other.name == cluster.name }) { all.contexts.push(cluster.clone()) } }
 }
 
-priv fn connect(f: File, context: Option<str>) -> Connection needs { std.sys.Fs } fails { kube.Error } {
-    let want = context.clone() ?? f.current
+priv fn connect(file: File, context: Option<str>) -> Connection needs { std.sys.Fs } fails { kube.Error } {
+    let want = context.clone() ?? file.current
     if want.is_empty() { fail .Invalid { detail: "the kubeconfig has no current context" } }
-    let ctx = for c in f.contexts { if c.name == want { break c.context.clone() } } else { fail .Invalid { detail: "the kubeconfig has no context $want" } }
-    let cluster = for c in f.clusters { if c.name == ctx.cluster { break c.cluster.clone() } } else { fail .Invalid { detail: "the kubeconfig has no cluster ${ctx.cluster}" } }
-    let user = for u in f.users { if u.name == ctx.user { break u.user.clone() } } else {
+    let ctx = for entry in file.contexts { if entry.name == want { break entry.context.clone() } } else { fail .Invalid { detail: "the kubeconfig has no context $want" } }
+    let cluster = for entry in file.clusters { if entry.name == ctx.cluster { break entry.cluster.clone() } } else { fail .Invalid { detail: "the kubeconfig has no cluster ${ctx.cluster}" } }
+    let user = for entry in file.users { if entry.name == ctx.user { break entry.user.clone() } } else {
         if !ctx.user.is_empty() { fail .Invalid { detail: "the kubeconfig has no user ${ctx.user}" } }
         User {}
     }
@@ -172,11 +172,11 @@ priv fn connect(f: File, context: Option<str>) -> Connection needs { std.sys.Fs 
     // As in `kubectl`, a token file beats a token, and either beats a command.
     let auth: kube.Auth = if !user.token_file.is_empty() { .TokenFile(user.token_file.clone()) } else if !user.token.is_empty() { .Token(user.token.clone()) } else { .None }
     let login: Option<Login> = .None
-    if auth is .None && user.exec is .Some(e) {
-        if e.api_version != "client.authentication.k8s.io/v1" && e.api_version != "client.authentication.k8s.io/v1beta1" {
-            fail .Invalid { detail: "exec: ${e.api_version} isn't supported" }
+    if auth is .None && user.exec is .Some(exec) {
+        if exec.api_version != "client.authentication.k8s.io/v1" && exec.api_version != "client.authentication.k8s.io/v1beta1" {
+            fail .Invalid { detail: "exec: ${exec.api_version} isn't supported" }
         }
-        login = .Some(Login { program: e.command.clone(), args: e.args.clone(), env: e.env.map({ v => "${v.name}=${v.value}" }), api_version: e.api_version.clone() })
+        login = .Some(Login { program: exec.command.clone(), args: exec.args.clone(), env: exec.env.map({ variable => "${variable.name}=${variable.value}" }), api_version: exec.api_version.clone() })
     }
     // A slash at the end would double up with our paths.
     let base = cluster.server.clone()

@@ -11,84 +11,84 @@ pub struct Queue {
     priv failures: Map<str, u64>,
     /// The keys being worked on, and whether something changed since.
     priv active: Map<str, bool>,
-    /// How long news waits for more, and what time it is.
+    /// How long a change waits for more, and what time it is.
     priv debounce_ns: u64,
     priv now: u64,
 }
 
 pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new(), active: Map.new(), debounce_ns: 0, now: 0 } }
 
-/// Holds news back for up to `debounce_ms`, so that a burst of it means one look and not many.
+/// Holds changes back for up to `debounce_ms`, so that a burst of them means one look and not many.
 pub fn Queue.debounced(debounce_ms: u64) -> Queue { Queue { debounce_ns: debounce_ms * 1_000_000, ..Queue.new() } }
 
 /// Says what time it is, for a queue that's debounced.
-pub fn Queue.set_now(mut q: Queue, now: u64) { q.now = now }
+pub fn Queue.set_now(mut queue: Queue, now: u64) { queue.now = now }
 
 /// Work on `key` as soon as possible. Something changed, so any wait is over.
-pub fn Queue.add(mut q: Queue, key: str) {
-    if q.active.contains(key) {
-        q.active.insert(key.clone(), true)
+pub fn Queue.add(mut queue: Queue, key: str) {
+    if queue.active.contains(key) {
+        queue.active.insert(key.clone(), true)
         return
     }
-    // The first news sets the time. More doesn't put it off, or a busy object would never have its turn.
-    if q.debounce_ns > 0 { q.add_at(key, q.now + q.debounce_ns); return }
-    let _ = q.later.remove(key)
-    if !q.ready.contains(key) { q.ready.push(key.clone()) }
+    // The first change sets the time. Later ones don't put it off, or a busy object would never have its turn.
+    if queue.debounce_ns > 0 { queue.add_at(key, queue.now + queue.debounce_ns); return }
+    let _ = queue.later.remove(key)
+    if !queue.ready.contains(key) { queue.ready.push(key.clone()) }
 }
 
 /// Work on `key` at `due`, or sooner if it's already going to be.
-pub fn Queue.add_at(mut q: Queue, key: str, due: u64) {
-    if q.ready.contains(key) { return }
-    let at = q.later.lookup(key) ?? std.u64.MAX
-    if due < at { q.later.insert(key.clone(), due) }
+pub fn Queue.add_at(mut queue: Queue, key: str, due: u64) {
+    if queue.ready.contains(key) { return }
+    let at = queue.later.lookup(key) ?? std.u64.MAX
+    if due < at { queue.later.insert(key.clone(), due) }
 }
 
 /// The next key due by `now`.
-pub fn Queue.take(mut q: Queue, now: u64) -> Option<str> {
+pub fn Queue.take(mut queue: Queue, now: u64) -> Option<str> {
     let due: Vec<str> = []
-    for key in q.later.keys_view() { if (q.later.lookup(key) ?? 0) <= now { due.push(key.clone()) } }
+    for key in queue.later.keys_view() { if (queue.later.lookup(key) ?? 0) <= now { due.push(key.clone()) } }
     for key in due {
-        let _ = q.later.remove(key)
-        if !q.ready.contains(key) { q.ready.push(key.clone()) }
+        let _ = queue.later.remove(key)
+        if !queue.ready.contains(key) { queue.ready.push(key.clone()) }
     }
-    if q.ready.is_empty() { return .None }
-    let first = q.ready[0].clone()
-    q.ready = q.ready.slice(1, q.ready.len())
-    q.active.insert(first.clone(), false)
+    if queue.ready.is_empty() { return .None }
+    let first = queue.ready[0].clone()
+    queue.ready = queue.ready.slice(1, queue.ready.len())
+    queue.active.insert(first.clone(), false)
     .Some(first)
 }
 
 /// Work on `key` has ended, well or not. If something changed meanwhile it's ready again.
-pub fn Queue.done(mut q: Queue, key: str) { if q.active.remove(key) ?? false { q.add(key) } }
+pub fn Queue.done(mut queue: Queue, key: str) { if queue.active.remove(key) ?? false { queue.add(key) } }
 
 /// How many keys are being worked on.
-pub fn Queue.active_count(q: Queue) -> u64 { q.active.len() }
+pub fn Queue.active_count(queue: Queue) -> u64 { queue.active.len() }
 
 /// When to look again if nothing arrives. `.None` when nothing is waiting.
-pub fn Queue.next_due(q: Queue) -> Option<u64> {
-    if !q.ready.is_empty() { return .Some(0) }
+pub fn Queue.next_due(queue: Queue) -> Option<u64> {
+    if !queue.ready.is_empty() { return .Some(0) }
     let soonest: Option<u64> = .None
-    for key in q.later.keys_view() {
-        let at = q.later.lookup(key) ?? 0
+    for key in queue.later.keys_view() {
+        let at = queue.later.lookup(key) ?? 0
         if at < (soonest ?? std.u64.MAX) { soonest = .Some(at) }
     }
     soonest
 }
 
 /// Counts a failure of `key` and returns how many there have been in a row.
-pub fn Queue.failed(mut q: Queue, key: str) -> u64 {
-    let n = (q.failures.lookup(key) ?? 0) + 1
-    q.failures.insert(key.clone(), n)
+pub fn Queue.failed(mut queue: Queue, key: str) -> u64 {
+    let n = (queue.failures.lookup(key) ?? 0) + 1
+    queue.failures.insert(key.clone(), n)
     n
 }
 
 /// `key` worked, so its next failure starts from a short wait again.
-pub fn Queue.succeeded(mut q: Queue, key: str) { let _ = q.failures.remove(key) }
+pub fn Queue.succeeded(mut queue: Queue, key: str) { let _ = queue.failures.remove(key) }
 
 /// How many keys could be worked on now.
-pub fn Queue.depth(q: Queue) -> u64 { q.ready.len() }
+pub fn Queue.depth(queue: Queue) -> u64 { queue.ready.len() }
 
-pub fn Queue.is_empty(q: Queue) -> bool { q.ready.is_empty() && q.later.is_empty() }
+pub fn Queue.is_empty(queue: Queue) -> bool { queue.ready.is_empty() && queue.later.is_empty() }
 
 /// 200 ms after the first failure, doubling up to `max_ms`.
 pub fn backoff_ms(failures: u64, max_ms: u64) -> u64 {

@@ -9,48 +9,48 @@ pub struct File { pub name: str, pub text: str }
 /// One file for each module, with `prefix` before its namespace.
 pub fn write_all(defs: Vec<Def>, prefix: str, from: str) -> Vec<File> fails { Problem } {
     let modules: Vec<str> = []
-    for d in defs { if !modules.contains(d.module) { modules.push(d.module.clone()) } }
+    for def in defs { if !modules.contains(def.module) { modules.push(def.module.clone()) } }
     modules.sort()
     let out: Vec<File> = []
-    for m in modules {
-        let mine = defs.filter { d => d.module == m }
+    for module in modules {
+        let mine = defs.filter { def => def.module == module }
         mine.sort_by { a, b => a.name.cmp(b.name) }
-        let text = "/// Written by kube-gen from $from. Don't edit it: run kube-gen again.\nnamespace $prefix.$m\n"
-        for d in mine {
+        let text = "/// Written by kube-gen from $from. Don't edit it: run kube-gen again.\nnamespace $prefix.$module\n"
+        for def in mine {
             text.push("\n")
-            text.push(write_def(d, prefix, modules)?)
+            text.push(write_def(def, prefix, modules)?)
         }
-        out.push(File { name: "${m.replace(".", "_")}.blood", text })
+        out.push(File { name: "${module.replace(".", "_")}.blood", text })
     }
     out
 }
 
-priv fn write_def(d: Def, prefix: str, modules: Vec<str>) -> str fails { Problem } {
-    let out = comment(d.doc, "")
-    out.push("@derive(std.Json, Eq)\npub struct ${d.name} {\n")
+priv fn write_def(def: Def, prefix: str, modules: Vec<str>) -> str fails { Problem } {
+    let out = comment(def.doc, "")
+    out.push("@derive(std.Json, Eq)\npub struct ${def.name} {\n")
     let used: Set<str> = Set.new()
     // Kubernetes lists fields alphabetically. Required ones read better first.
     for pass in [true, false] {
-        for f in d.fields {
-            if f.required != pass { continue }
-            let name = field_name(f.json)
-            if !used.insert(name.clone()) { fail Problem { detail: "${d.name} has two fields that would both be called $name" } }
-            let ty = qualified(f.ty, prefix, modules)
-            let whole = match f.shape { .One => if f.required { ty } else { "Option<$ty>" }, .List => "Vec<$ty>", .Map => "Map<str, $ty>" }
-            let init = match f.shape { .One => if f.required { "" } else { " = .None" }, .List => " = []", .Map => " = Map.new()" }
+        for field in def.fields {
+            if field.required != pass { continue }
+            let name = field_name(field.json)
+            if !used.insert(name.clone()) { fail Problem { detail: "${def.name} has two fields that would both be called $name" } }
+            let ty = qualified(field.ty, prefix, modules)
+            let whole = match field.shape { .One => if field.required { ty } else { "Option<$ty>" }, .List => "Vec<$ty>", .Map => "Map<str, $ty>" }
+            let init = match field.shape { .One => if field.required { "" } else { " = .None" }, .List => " = []", .Map => " = Map.new()" }
             let attrs: Vec<str> = []
-            if !f.required { attrs.push("omit_empty: true") }
-            if name != f.json { attrs.push("rename: ${std.json.encode(f.json)}") }
-            out.push(comment(f.doc, "    "))
+            if !field.required { attrs.push("omit_empty: true") }
+            if name != field.json { attrs.push("rename: ${std.json.encode(field.json)}") }
+            out.push(comment(field.doc, "    "))
             out.push(if attrs.is_empty() { "    " } else { "    @std.Json(${std.text.join(attrs, ", ")}) " })
             out.push("pub $name: $whole$init,\n")
         }
     }
     out.push("}\n")
-    if d.resource is .Some(r) {
-        let scope = if r.namespaced { "Namespaced" } else { "Cluster" }
-        out.push("\nimpl kube.Object for ${d.name} { fn metadata(x: ${d.name}) -> kube.ObjectMeta { x.metadata.clone() } }\n")
-        out.push("\nimpl kube.Resource for ${d.name} {\n    fn resource_type() -> kube.ResourceType {\n        kube.ResourceType { group: \"${r.group}\", version: \"${r.version}\", kind: \"${d.name}\", plural: \"${r.plural}\", scope: .$scope }\n    }\n}\n")
+    if def.resource is .Some(resource) {
+        let scope = if resource.namespaced { "Namespaced" } else { "Cluster" }
+        out.push("\nimpl kube.Object for ${def.name} { fn metadata(x: ${def.name}) -> kube.ObjectMeta { x.metadata.clone() } }\n")
+        out.push("\nimpl kube.Resource for ${def.name} {\n    fn resource_type() -> kube.ResourceType {\n        kube.ResourceType { group: \"${resource.group}\", version: \"${resource.version}\", kind: \"${def.name}\", plural: \"${resource.plural}\", scope: .$scope }\n    }\n}\n")
     }
     out
 }
@@ -59,7 +59,7 @@ priv fn write_def(d: Def, prefix: str, modules: Vec<str>) -> str fails { Problem
 priv fn qualified(ty: str, prefix: str, modules: Vec<str>) -> str {
     if ty.starts_with("Vec<") { return "Vec<${qualified(ty[4..ty.len() - 1].clone(), prefix, modules)}>" }
     if ty.starts_with("Map<str, ") { return "Map<str, ${qualified(ty[9..ty.len() - 1].clone(), prefix, modules)}>" }
-    for m in modules { if ty.starts_with("$m.") { return "$prefix.$ty" } }
+    for module in modules { if ty.starts_with("$module.") { return "$prefix.$ty" } }
     ty.clone()
 }
 
@@ -68,16 +68,16 @@ pub fn field_name(json: str) -> str {
     let out = ""
     let n = json.len()
     for i in 0..n {
-        let c = json.byte(i)
-        if c >= 'A' && c <= 'Z' {
+        let char = json.byte(i)
+        if char >= 'A' && char <= 'Z' {
             let after_lower = i > 0 && !is_upper(json.byte(i - 1)) && json.byte(i - 1) != '-'
             let starts_word = i > 0 && i + 1 < n && is_upper(json.byte(i - 1)) && is_lower(json.byte(i + 1))
                 && !(json.byte(i + 1) == 's' && (i + 2 == n || is_upper(json.byte(i + 2))))
             if after_lower || starts_word { out.push("_") }
             let lower = "abcdefghijklmnopqrstuvwxyz"
-            let k = (c - 'A').to_u64()
-            out.push(lower[k..k + 1])
-        } else if is_lower(c) || (c >= '0' && c <= '9') {
+            let letter = (char - 'A').to_u64()
+            out.push(lower[letter..letter + 1])
+        } else if is_lower(char) || (char >= '0' && char <= '9') {
             out.push(json[i..i + 1])
         } else if !out.is_empty() {
             out.push("_")
@@ -86,22 +86,22 @@ pub fn field_name(json: str) -> str {
     if TAKEN.contains(" $out ") { "${out}_" } else { out }
 }
 
-priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
-priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_upper(char: u8) -> bool { char >= 'A' && char <= 'Z' }
+priv fn is_lower(char: u8) -> bool { char >= 'a' && char <= 'z' }
 
 /// The first sentence, wrapped. The rest is in Kubernetes' own documentation.
 priv fn comment(doc: str, indent: str) -> str {
-    let words = doc.replace("\n", " ").replace("\t", " ").split(" ").filter { w => !w.is_empty() }
+    let words = doc.replace("\n", " ").replace("\t", " ").split(" ").filter { word => !word.is_empty() }
     let out = ""
     let line = ""
-    for w in words {
-        if !line.is_empty() && line.len() + w.len() > 90 {
+    for word in words {
+        if !line.is_empty() && line.len() + word.len() > 90 {
             out.push("$indent/// $line\n")
             line = ""
         }
         if !line.is_empty() { line.push(" ") }
-        line.push(w)
-        if w.ends_with(".") && !w.ends_with("e.g.") && !w.ends_with("i.e.") { break }
+        line.push(word)
+        if word.ends_with(".") && !word.ends_with("e.g.") && !word.ends_with("i.e.") { break }
     }
     if !line.is_empty() { out.push("$indent/// $line\n") }
     out

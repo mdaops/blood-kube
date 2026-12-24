@@ -17,8 +17,8 @@ pub struct ResourceType {
 }
 
 /// `v1` or `apps/v1`.
-pub fn ResourceType.api_version(r: ResourceType) -> str {
-    if r.group.is_empty() { r.version.clone() } else { "${r.group}/${r.version}" }
+pub fn ResourceType.api_version(resource: ResourceType) -> str {
+    if resource.group.is_empty() { resource.version.clone() } else { "${resource.group}/${resource.version}" }
 }
 
 /// Anything with object metadata.
@@ -48,15 +48,15 @@ impl Object for Dynamic {
     }
 }
 
-pub fn Dynamic.value(d: Dynamic) -> std.json.Value fails { Error } {
-    decode<std.json.Value>(d.json)?
+pub fn Dynamic.value(object: Dynamic) -> std.json.Value fails { Error } {
+    decode<std.json.Value>(object.json)?
 }
 
 /// Such as `v1` or `apps/v1`. Empty if it doesn't say.
-pub fn Dynamic.api_version(d: Dynamic) -> str { (std.json.decode<TypeMeta>(d.json) ?? TypeMeta {}).api_version.clone() }
+pub fn Dynamic.api_version(object: Dynamic) -> str { (std.json.decode<TypeMeta>(object.json) ?? TypeMeta {}).api_version.clone() }
 
 /// The object as a type you name.
-pub fn Dynamic.read<T: std.Json>(d: Dynamic) -> T fails { Error } { decode<T>(d.json)? }
+pub fn Dynamic.read<T: std.Json>(object: Dynamic) -> T fails { Error } { decode<T>(object.json)? }
 
 /// Kubernetes sometimes sends `null` for an empty list or map, and Go reads the two alike. Blood
 /// doesn't, so text that fails to decode gets a second try without its nulls.
@@ -64,14 +64,14 @@ priv fn decode<T: std.Json>(text: str) -> T fails { Error } {
     try { std.json.decode<T>(text)? } catch {
         bad => {
             if !text.contains("null") { fail Error.Decode { detail: bad.format() } }
-            let v = std.json.decode<std.json.Value>(text) ?? std.json.Value.Null
-            try { std.json.decode<T>(without_nulls(v).encode())? } catch { _ => fail Error.Decode { detail: bad.format() } }
+            let value = std.json.decode<std.json.Value>(text) ?? std.json.Value.Null
+            try { std.json.decode<T>(without_nulls(value).encode())? } catch { _ => fail Error.Decode { detail: bad.format() } }
         },
     }
 }
 
-priv fn without_nulls(v: std.json.Value) -> std.json.Value {
-    match v {
+priv fn without_nulls(value: std.json.Value) -> std.json.Value {
+    match value {
         .Object { keys, values } => {
             let names: buf<str> = std.buf.new()
             let kept: buf<std.json.Value> = std.buf.new()
@@ -87,7 +87,7 @@ priv fn without_nulls(v: std.json.Value) -> std.json.Value {
             for i in 0..items.len() { kept.push(without_nulls(items.get(i))) }
             .List(kept)
         },
-        _ => v.clone(),
+        _ => value.clone(),
     }
 }
 
@@ -98,17 +98,17 @@ priv struct TypeMeta {
 }
 
 /// The object as JSON with `apiVersion` and `kind`, which typed objects leave out.
-priv fn to_body<K: std.Json>(x: K, r: ResourceType) -> str fails { Error } {
-    let json = std.json.encode<K>(x)
-    if !json.starts_with("{") { fail .Invalid { detail: "a ${r.kind} must be a JSON object" } }
+priv fn to_body<K: std.Json>(object: K, resource: ResourceType) -> str fails { Error } {
+    let json = std.json.encode<K>(object)
+    if !json.starts_with("{") { fail .Invalid { detail: "a ${resource.kind} must be a JSON object" } }
     let tm: TypeMeta = decode<TypeMeta>(json)?
     if tm.kind.is_empty() && tm.api_version.is_empty() {
         let rest = json[1..json.len()].trim()
         let comma = if rest.starts_with("}") { "" } else { "," }
-        return "{\"apiVersion\":\"${r.api_version()}\",\"kind\":\"${r.kind}\"$comma$rest"
+        return "{\"apiVersion\":\"${resource.api_version()}\",\"kind\":\"${resource.kind}\"$comma$rest"
     }
-    if tm.kind != r.kind || tm.api_version != r.api_version() {
-        fail .Invalid { detail: "expected ${r.api_version()} ${r.kind}, got ${tm.api_version} ${tm.kind}" }
+    if tm.kind != resource.kind || tm.api_version != resource.api_version() {
+        fail .Invalid { detail: "expected ${resource.api_version()} ${resource.kind}, got ${tm.api_version} ${tm.kind}" }
     }
     json
 }

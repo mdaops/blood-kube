@@ -66,7 +66,7 @@ priv fn watch_live(config: Config, req: Request, on_line: |str| -> bool) -> Watc
 /// One request over whichever TLS is provided, for writing a `kube.Server` of your own.
 pub fn call_with_tls(config: Config, req: Request) -> Reply needs { http.Tls, Network } fails { Error } {
     let wire = sign(config, to_http(config, req)?)?
-    try { exchange(config, wire, .None)?.0 } catch { e => fail Error.Transport { detail: e.describe() } }
+    try { exchange(config, wire, .None)?.0 } catch { err => fail Error.Transport { detail: err.describe() } }
 }
 
 /// One request that leaves its connection open if it can, on `idle` if there is one. The second value
@@ -77,10 +77,10 @@ pub fn call_with_tls(config: Config, req: Request) -> Reply needs { http.Tls, Ne
 pub fn call_and_keep(config: Config, req: Request, move idle: Option<http.TlsStream>) -> (Reply, bool) needs { http.Tls, Network } fails { Error } {
     let made: Result<http.ClientRequest, Error> = try to_keep(config, req)
     match move made {
-        .Ok(wire) => try { exchange(config, wire, move idle)? } catch { e => fail Error.Transport { detail: e.describe() } },
-        .Err(e) => {
-            if move idle is .Some(s) { http.Tls.close(move s) }
-            fail e
+        .Ok(wire) => try { exchange(config, wire, move idle)? } catch { err => fail Error.Transport { detail: err.describe() } },
+        .Err(err) => {
+            if move idle is .Some(stream) { http.Tls.close(move stream) }
+            fail err
         },
     }
 }
@@ -135,31 +135,31 @@ priv fn to_http(config: Config, req: Request) -> http.ClientRequest fails { Erro
 priv fn exchange(config: Config, req: http.ClientRequest, move idle: Option<http.TlsStream>) -> (Reply, bool) needs { http.Tls, Network } fails { http.ClientError } {
     // Without this, Blood stops at 8 MB whatever the request says.
     let capped = http.StreamConfig { max_body_bytes: .Some(config.max_reply_bytes), ..stream_config(config) }
-    let s: http.HttpStream = match move idle {
+    let stream: http.HttpStream = match move idle {
         .Some(open) => http.HttpStream.open_tls(move open, req, capped)?,
         .None => http.HttpStream.open(req, capped)?,
     }
-    defer http.HttpStream.close(move s)
-    let code = s.status().to_u64()
+    defer http.HttpStream.close(move stream)
+    let code = stream.status().to_u64()
     // Without a length, only closing the connection says where the reply ends.
-    let measured = !(s.framing() is http.BodyFraming.UntilClose)
-    let closing = std.text.ascii_lower_str(s.header("connection") ?? "").contains("close")
-    let body = s.read_all_text()?
-    (Reply { code, body }, measured && !closing && s.minor() == 1 && s.is_done())
+    let measured = !(stream.framing() is http.BodyFraming.UntilClose)
+    let closing = std.text.ascii_lower_str(stream.header("connection") ?? "").contains("close")
+    let body = stream.read_all_text()?
+    (Reply { code, body }, measured && !closing && stream.minor() == 1 && stream.is_done())
 }
 
 priv fn watch_lines(config: Config, req: http.ClientRequest, on_line: |str| -> bool) -> WatchEnd needs { http.Tls, Network } fails { Error } {
-    let s: http.HttpStream = try { http.HttpStream.open(req, stream_config(config))? } catch {
-        e => fail Error.Transport { detail: e.describe() },
+    let stream: http.HttpStream = try { http.HttpStream.open(req, stream_config(config))? } catch {
+        err => fail Error.Transport { detail: err.describe() },
     }
-    defer http.HttpStream.close(move s)
-    if !s.is_ok() {
-        let body = try { s.read_all_text()? } catch { e => fail Error.Transport { detail: e.describe() } }
-        fail Error.from_reply(s.status().to_u64(), body)
+    defer http.HttpStream.close(move stream)
+    if !stream.is_ok() {
+        let body = try { stream.read_all_text()? } catch { err => fail Error.Transport { detail: err.describe() } }
+        fail Error.from_reply(stream.status().to_u64(), body)
     }
     let lines = Lines.new()
     loop {
-        let chunk = try { s.next_chunk()? } catch { e => fail Error.Transport { detail: e.describe() } }
+        let chunk = try { stream.next_chunk()? } catch { err => fail Error.Transport { detail: err.describe() } }
         // Half a line left at the end is dropped: the next watch sends it again.
         let .Some(bytes) = chunk else { return .Closed }
         lines.push(bytes)
@@ -174,16 +174,16 @@ pub struct Lines { priv pending: std.bytes.Bytes }
 
 pub fn Lines.new() -> Lines { Lines { pending: std.bytes.Bytes.new() } }
 
-pub fn Lines.push(mut l: Lines, chunk: [u8]) { l.pending.push_bytes(chunk) }
+pub fn Lines.push(mut lines: Lines, chunk: [u8]) { lines.pending.push_bytes(chunk) }
 
-pub fn Lines.next(mut l: Lines) -> Option<str> fails { Error } {
-    let bytes = l.pending.view_of()
+pub fn Lines.next(mut lines: Lines) -> Option<str> fails { Error } {
+    let bytes = lines.pending.view_of()
     let end: u64 = 0
     while end < bytes.len && bytes[end] != 10 { end += 1 }
     if end == bytes.len { return .None }
     let line = try { std.text.from_utf8_slice(bytes[0..end])? } catch {
         std.Malformed { .. } => fail Error.Decode { detail: "watch line is not UTF-8" },
     }
-    l.pending.consume(end + 1)
+    lines.pending.consume(end + 1)
     .Some(line)
 }

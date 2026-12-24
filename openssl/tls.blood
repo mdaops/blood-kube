@@ -28,7 +28,7 @@ pub struct Identity { pub certificate: str, pub key: str }
 priv bundle Machine = { Sys, std.sys.Net, std.sys.Poll, std.sys.Clock }
 
 @derive(Copy, Eq)
-priv enum Phase { Shaking, Open, Broken }
+priv enum Phase { Handshaking, Open, Broken }
 
 priv struct Conn {
     ssl: u64,
@@ -56,9 +56,9 @@ priv struct Table {
 /// Open connections that nobody is using, shared by every `openssl.Tls` that's given it.
 ///
 /// All of them must be for the same server. End it with `Idle.close`.
-pub struct Idle { priv all: std.sync.Shared<std.sync.Mutex<Vec<Parked>>> }
+pub struct Idle { priv all: std.sync.Shared<std.sync.Mutex<Vec<IdleConn>>> }
 
-priv struct Parked {
+priv struct IdleConn {
     conn: Conn,
     /// Who we said we were. Another identity needs another connection.
     identity: str,
@@ -71,23 +71,23 @@ priv const IDLE_NS: u64 = 45_000_000_000
 /// The most to keep open.
 priv const IDLE_MAX: u64 = 8
 
-pub fn Idle.new() -> Idle { Idle { all: std.sync.Shared.new_mutex<Vec<Parked>>([]) } }
+pub fn Idle.new() -> Idle { Idle { all: std.sync.Shared.new_mutex<Vec<IdleConn>>([]) } }
 
 pub fn Idle.share(idle: Idle) -> Idle { Idle { all: idle.all.share() } }
 
 /// How many there are right now.
-pub fn Idle.count(idle: Idle) -> u64 { std.sync.Shared.with_mutex<Vec<Parked>, u64>(idle.all) { mut v => v.len() } }
+pub fn Idle.count(idle: Idle) -> u64 { std.sync.Shared.with_mutex<Vec<IdleConn>, u64>(idle.all) { mut conns => conns.len() } }
 
 /// Closes every connection in it, and lets go of it.
 pub fn Idle.close(move idle: Idle) needs { Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    while take_idle(idle) is .Some(p) { finish(move p.conn) }
+    while take_idle(idle) is .Some(idle_conn) { finish(move idle_conn.conn) }
     let Idle { all } = move idle
     std.sync.Shared.release_mutex(move all)
 }
 
 /// The one used last, which is the likeliest to be alive.
-priv fn take_idle(idle: Idle) -> Option<Parked> {
-    std.sync.Shared.with_mutex<Vec<Parked>, Option<Parked>>(idle.all) { mut v => try { .Some(v.pop()?) } catch { _ => .None } }
+priv fn take_idle(idle: Idle) -> Option<IdleConn> {
+    std.sync.Shared.with_mutex<Vec<IdleConn>, Option<IdleConn>>(idle.all) { mut conns => try { .Some(conns.pop()?) } catch { _ => .None } }
 }
 
 /// Using a connection again. Whoever has an `openssl.Tls` can ask for this too.
@@ -104,11 +104,11 @@ pub layer Tls(move options: Options): http.Tls needs { Machine } {
 
     fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { connect_now(table, options, fd, config)? }
     fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { keep(table, move start(options, fd, config)?) }
-    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { shake_on(table, s, timeout_ns)? }
-    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, s, max_bytes, timeout_ns)? }
-    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, s, data, timeout_ns)? }
-    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { info_on(table, s)? }
-    fn close(move s: http.TlsStream) { if let_go(table, move s) is .Some(c) { finish(move c) } }
+    fn handshake_within(stream: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { handshake_on(table, stream, timeout_ns)? }
+    fn read_within(stream: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, stream, max_bytes, timeout_ns)? }
+    fn write_some_within(stream: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, stream, data, timeout_ns)? }
+    fn peer_info(stream: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { peer_info_on(table, stream)? }
+    fn close(move stream: http.TlsStream) { if remove(table, move stream) is .Some(conn) { finish(move conn) } }
 }
 
 /// The same, but a closed connection rests until `Reuse.settle` says whether to keep it in `idle`.
@@ -117,30 +117,30 @@ pub layer TlsReusing(move options: Options, idle: Idle): http.Tls, Reuse needs {
 
     fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { connect_now(table, options, fd, config)? }
     fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { keep(table, move start(options, fd, config)?) }
-    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { shake_on(table, s, timeout_ns)? }
-    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, s, max_bytes, timeout_ns)? }
-    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, s, data, timeout_ns)? }
-    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { info_on(table, s)? }
-    fn close(move s: http.TlsStream) {
-        if let_go(table, move s) is .Some(c) {
+    fn handshake_within(stream: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { handshake_on(table, stream, timeout_ns)? }
+    fn read_within(stream: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read_on(table, stream, max_bytes, timeout_ns)? }
+    fn write_some_within(stream: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write_on(table, stream, data, timeout_ns)? }
+    fn peer_info(stream: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { peer_info_on(table, stream)? }
+    fn close(move stream: http.TlsStream) {
+        if remove(table, move stream) is .Some(conn) {
             // One that never worked, or has failed, is no use to anyone.
-            if c.phase != .Open { finish(move c); return }
-            if rest(table, .Some(move c)) is .Some(older) { finish(move older) }
+            if conn.phase != .Open { finish(move conn); return }
+            if swap_resting(table, .Some(move conn)) is .Some(older) { finish(move older) }
         }
     }
     fn idle() -> Option<http.TlsStream> {
-        while take_idle(idle) is .Some(p) {
-            if p.identity == identity_of(options) && still_good(mut p) { return .Some(keep(table, move p.conn)) }
-            finish(move p.conn)
+        while take_idle(idle) is .Some(idle_conn) {
+            if idle_conn.identity == identity_of(options) && is_usable(mut idle_conn) { return .Some(keep(table, move idle_conn.conn)) }
+            finish(move idle_conn.conn)
         }
         .None
     }
     fn settle(keep: bool) {
-        let last = rest(table, .None)
-        if last is .Some(c) {
-            if !keep { finish(move c); return }
-            let parked = Parked { conn: move c, identity: identity_of(options), since: std.sys.Clock.now() }
-            if park(idle, move parked) is .Some(extra) { finish(move extra.conn) }
+        let last = swap_resting(table, .None)
+        if last is .Some(conn) {
+            if !keep { finish(move conn); return }
+            let idle_conn = IdleConn { conn: move conn, identity: identity_of(options), since: std.sys.Clock.now() }
+            if add_idle(idle, move idle_conn) is .Some(extra) { finish(move extra.conn) }
         }
     }
 }
@@ -150,50 +150,50 @@ priv fn new_table() -> std.sync.Shared<std.sync.Mutex<Table>> { std.sync.Shared.
 priv fn connect_now(table: std.sync.Shared<std.sync.Mutex<Table>>, options: Options, fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened needs { Machine } fails { http.ClientError } {
     let conn = start(options, fd, config)?
     // On a failure here the caller still owns the socket, so only OpenSSL's part goes.
-    let done: Result<bool, http.ClientError> = try shake(mut conn, .None)
+    let done: Result<bool, http.ClientError> = try handshake(mut conn, .None)
     match done {
         .Ok(true) => (),
         .Ok(false) => {
             Sys.ssl_free(conn.ssl)
             fail tls_error(config.server_name, .Handshake, "TLS handshake timed out")
         },
-        .Err(e) => {
+        .Err(err) => {
             Sys.ssl_free(conn.ssl)
-            fail e.clone()
+            fail err.clone()
         },
     }
     http.TlsOpened { stream: keep(table, move conn), alpn: .Http11 }
 }
 
-priv fn shake_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Machine } fails { http.ClientError } {
-    let slot = slot_of(table, s)?
+priv fn handshake_on(table: std.sync.Shared<std.sync.Mutex<Table>>, stream: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, stream)?
     let conn = take(table, slot)?
-    let done: Result<bool, http.ClientError> = try shake(mut conn, timeout_ns)
+    let done: Result<bool, http.ClientError> = try handshake(mut conn, timeout_ns)
     put_back(table, slot, move conn)
     match done {
         .Ok(yes) => if yes { .Some(.Http11) } else { .None },
-        .Err(e) => fail e.clone(),
+        .Err(err) => fail err.clone(),
     }
 }
 
-priv fn read_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> needs { Machine } fails { http.ClientError } {
-    let slot = slot_of(table, s)?
+priv fn read_on(table: std.sync.Shared<std.sync.Mutex<Table>>, stream: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, stream)?
     let conn = take(table, slot)?
     let got: Result<Option<Vec<u8>>, http.ClientError> = try read(mut conn, max_bytes, timeout_ns)
     put_back(table, slot, move conn)
-    match move got { .Ok(value) => move value, .Err(e) => fail e }
+    match move got { .Ok(value) => move value, .Err(err) => fail err }
 }
 
-priv fn write_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> needs { Machine } fails { http.ClientError } {
-    let slot = slot_of(table, s)?
+priv fn write_on(table: std.sync.Shared<std.sync.Mutex<Table>>, stream: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> needs { Machine } fails { http.ClientError } {
+    let slot = slot_of(table, stream)?
     let conn = take(table, slot)?
     let put: Result<Option<u64>, http.ClientError> = try write(mut conn, data, timeout_ns)
     put_back(table, slot, move conn)
-    match put { .Ok(n) => n, .Err(e) => fail e.clone() }
+    match put { .Ok(n) => n, .Err(err) => fail err.clone() }
 }
 
-priv fn info_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
-    let slot = slot_of(table, s)?
+priv fn peer_info_on(table: std.sync.Shared<std.sync.Mutex<Table>>, stream: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
+    let slot = slot_of(table, stream)?
     let conn = take(table, slot)?
     let open = conn.phase == .Open
     let info = http.TlsPeerInfo { server_name: conn.name.clone(), alpn: .Http11 }
@@ -203,35 +203,35 @@ priv fn info_on(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream
 }
 
 /// The connection behind a stream that's being closed.
-priv fn let_go(table: std.sync.Shared<std.sync.Mutex<Table>>, move s: http.TlsStream) -> Option<Conn> {
-    let cap = std.sync.Shared.with_mutex(table) { mut t => t.cap }
-    let .Some(ids) = http.TlsStream.unpack(cap, move s) else { return .None }
+priv fn remove(table: std.sync.Shared<std.sync.Mutex<Table>>, move stream: http.TlsStream) -> Option<Conn> {
+    let cap = std.sync.Shared.with_mutex(table) { mut contents => contents.cap }
+    let .Some(ids) = http.TlsStream.unpack(cap, move stream) else { return .None }
     try { .Some(take(table, ids.0.to_u64())?) } catch { _ => .None }
 }
 
-/// Swaps the connection that's resting.
-priv fn rest(table: std.sync.Shared<std.sync.Mutex<Table>>, move c: Option<Conn>) -> Option<Conn> {
-    std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut t => std.mem.replace<Option<Conn>>(mut t.resting, move c) }
+/// Puts another connection in `resting`, and returns the one that was there.
+priv fn swap_resting(table: std.sync.Shared<std.sync.Mutex<Table>>, move conn: Option<Conn>) -> Option<Conn> {
+    std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut contents => std.mem.replace<Option<Conn>>(mut contents.resting, move conn) }
 }
 
-priv fn identity_of(o: Options) -> str { match o.identity { .Some(id) => id.certificate.clone(), .None => "" } }
+priv fn identity_of(options: Options) -> str { match options.identity { .Some(id) => id.certificate.clone(), .None => "" } }
 
 /// Whether an idle connection is young enough, and the server hasn't closed it or said something
 /// that nobody asked for.
-priv fn still_good(mut p: Parked) -> bool needs { Machine } {
-    if std.sys.Clock.now() - p.since > IDLE_NS { return false }
+priv fn is_usable(mut idle_conn: IdleConn) -> bool needs { Machine } {
+    if std.sys.Clock.now() - idle_conn.since > IDLE_NS { return false }
     // `.None` means there's nothing to read yet.
-    let heard: Result<Option<Vec<u8>>, http.ClientError> = try read(mut p.conn, 1, .Some(0))
+    let heard: Result<Option<Vec<u8>>, http.ClientError> = try read(mut idle_conn.conn, 1, .Some(0))
     heard is .Ok(.None)
 }
 
 /// Adds a connection, and returns the oldest if that makes too many.
-priv fn park(idle: Idle, move p: Parked) -> Option<Parked> {
-    std.sync.Shared.with_mutex<Vec<Parked>, Option<Parked>>(idle.all) { mut v =>
-        v.push(move p)
-        if v.len() <= IDLE_MAX { return .None }
-        let oldest = v[0].clone()
-        v = v.slice(1, v.len())
+priv fn add_idle(idle: Idle, move idle_conn: IdleConn) -> Option<IdleConn> {
+    std.sync.Shared.with_mutex<Vec<IdleConn>, Option<IdleConn>>(idle.all) { mut conns =>
+        conns.push(move idle_conn)
+        if conns.len() <= IDLE_MAX { return .None }
+        let oldest = conns[0].clone()
+        conns = conns.slice(1, conns.len())
         .Some(oldest)
     }
 }
@@ -243,29 +243,29 @@ priv fn tls_error(url: str, kind: http.TlsErrorKind, detail: str) -> http.Client
 priv fn cancelled_error() -> http.ClientError { .Request { method: .Get, url: "", kind: .Cancelled } }
 
 priv fn keep(table: std.sync.Shared<std.sync.Mutex<Table>>, move conn: Conn) -> http.TlsStream {
-    let place = std.sync.Shared.with_mutex<Table, (http.TlsMintCap, u64)>(table) { mut t =>
-        t.conns.push(.None)
-        (t.cap, t.conns.len() - 1)
+    let minted = std.sync.Shared.with_mutex<Table, (http.TlsMintCap, u64)>(table) { mut contents =>
+        contents.conns.push(.None)
+        (contents.cap, contents.conns.len() - 1)
     }
-    put_back(table, place.1, move conn)
-    http.TlsStream.mint(place.0, place.1.to_u32(), 0)
+    put_back(table, minted.1, move conn)
+    http.TlsStream.mint(minted.0, minted.1.to_u32(), 0)
 }
 
-priv fn slot_of(table: std.sync.Shared<std.sync.Mutex<Table>>, s: http.TlsStream) -> u64 fails { http.ClientError } {
-    let cap = std.sync.Shared.with_mutex(table) { mut t => t.cap }
-    let .Some(ids) = http.TlsStream.parts(cap, s) else { fail tls_error("", .Protocol, "this TLS stream belongs to another layer") }
+priv fn slot_of(table: std.sync.Shared<std.sync.Mutex<Table>>, stream: http.TlsStream) -> u64 fails { http.ClientError } {
+    let cap = std.sync.Shared.with_mutex(table) { mut contents => contents.cap }
+    let .Some(ids) = http.TlsStream.parts(cap, stream) else { fail tls_error("", .Protocol, "this TLS stream belongs to another layer") }
     ids.0.to_u64()
 }
 
 /// Takes a connection out of the table while it's used, so nothing waits for the network with the
 /// table locked.
 priv fn take(table: std.sync.Shared<std.sync.Mutex<Table>>, slot: u64) -> Conn fails { http.ClientError } {
-    let got: Option<Conn> = std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut t => std.mem.replace<Option<Conn>>(mut t.conns[slot], .None) }
+    let got: Option<Conn> = std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut contents => std.mem.replace<Option<Conn>>(mut contents.conns[slot], .None) }
     match move got { .Some(conn) => move conn, .None => fail tls_error("", .Closed, "this TLS stream is closed or in use") }
 }
 
 priv fn put_back(table: std.sync.Shared<std.sync.Mutex<Table>>, slot: u64, move conn: Conn) {
-    let _ = std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut t => std.mem.replace<Option<Conn>>(mut t.conns[slot], .Some(move conn)) }
+    let _ = std.sync.Shared.with_mutex<Table, Option<Conn>>(table) { mut contents => std.mem.replace<Option<Conn>>(mut contents.conns[slot], .Some(move conn)) }
 }
 
 /// Text as C wants it, or `.None` if it holds a NUL that would cut it short.
@@ -280,14 +280,14 @@ priv fn c_text(text: str) -> Option<Vec<u8>> {
 }
 
 /// Why OpenSSL's last call failed, in its own words.
-priv fn why() -> str needs { Sys } {
+priv fn last_error() -> str needs { Sys } {
     let code = Sys.err_get()
     if code == 0 { return "the connection closed" }
     let buf: [u8; 256] = [0; 256]
     Sys.err_text(code, mut buf)
-    let n: u64 = 0
-    while n < 256 && buf[n] != 0 { n += 1 }
-    let text = std.text.from_utf8_slice(buf[0..n]) ?? "unknown"
+    let length: u64 = 0
+    while length < 256 && buf[length] != 0 { length += 1 }
+    let text = std.text.from_utf8_slice(buf[0..length]) ?? "unknown"
     // `error:0A000086:SSL routines::certificate verify failed`: the end is the useful part.
     let parts = text.split(":")
     parts[parts.len() - 1].clone()
@@ -298,16 +298,16 @@ priv fn start(options: Options, fd: u64, config: http.TlsConnectConfig) -> Conn 
     if fd > 2_147_483_647 { fail tls_error(name, .Handshake, "not a socket") }
     Sys.err_clear()
     let ctx = Sys.ctx_new(Sys.method())
-    if ctx == 0 { fail tls_error(name, .Handshake, "OpenSSL: ${why()}") }
+    if ctx == 0 { fail tls_error(name, .Handshake, "OpenSSL: ${last_error()}") }
     // `SSL_new` keeps the context alive for as long as it needs it.
     defer Sys.ctx_free(ctx)
     // TLS 1.2 or newer.
     let _ = Sys.ctx_ctrl(ctx, 123, 0x0303, 0)
     Sys.ctx_set_verify(ctx, if options.insecure_skip_verify { 0 } else { 1 }, 0)
-    if !options.insecure_skip_verify { trust(ctx, options.roots, name)? }
-    if options.identity is .Some(id) { identify(ctx, id, name)? }
+    if !options.insecure_skip_verify { add_roots(ctx, options.roots, name)? }
+    if options.identity is .Some(id) { use_identity(ctx, id, name)? }
     let ssl = Sys.ssl_new(ctx)
-    if ssl == 0 { fail tls_error(name, .Handshake, "OpenSSL: ${why()}") }
+    if ssl == 0 { fail tls_error(name, .Handshake, "OpenSSL: ${last_error()}") }
     errdefer Sys.ssl_free(ssl)
     let expected = options.server_name.clone() ?? name
     expect_name(ssl, expected, options.insecure_skip_verify)?
@@ -327,12 +327,12 @@ priv fn start(options: Options, fd: u64, config: http.TlsConnectConfig) -> Conn 
     if ready is .Err(_) { fail tls_error(name, .Handshake, "can't use the socket") }
     let limit = if config.timeout_ms == 0 { 30_000 } else { config.timeout_ms }
     Conn {
-        ssl, incoming, outgoing, fd: fd.to_i32(), name, phase: .Shaking,
+        ssl, incoming, outgoing, fd: fd.to_i32(), name, phase: .Handshaking,
         deadline: std.sys.Clock.now() + limit * 1_000_000, unsent: std.bytes.Bytes.new(), sent: 0,
     }
 }
 
-priv fn trust(ctx: u64, roots: Roots, name: str) needs { Sys } fails { http.ClientError } {
+priv fn add_roots(ctx: u64, roots: Roots, name: str) needs { Sys } fails { http.ClientError } {
     match roots {
         .System => if Sys.ctx_default_paths(ctx) != 1 { fail tls_error(name, .UnknownCa, "OpenSSL has no trusted certificates here") },
         .Pem { text } => {
@@ -342,7 +342,7 @@ priv fn trust(ctx: u64, roots: Roots, name: str) needs { Sys } fails { http.Clie
             let certs = read_certs(text)
             defer free_certs(certs)
             if certs.is_empty() { fail tls_error(name, .UnknownCa, "there is no certificate in the trusted PEM text") }
-            for c in certs { let _ = Sys.store_add(store, c) }
+            for cert in certs { let _ = Sys.store_add(store, cert) }
         },
     }
 }
@@ -354,9 +354,9 @@ priv fn read_certs(pem: str) -> Vec<u64> needs { Sys } {
     let bio = Sys.bio_from(pem, pem.len().to_i32())
     if bio == 0 { return out }
     loop {
-        let c = Sys.pem_cert(bio, 0, 0, 0)
-        if c == 0 { break }
-        out.push(c)
+        let cert = Sys.pem_cert(bio, 0, 0, 0)
+        if cert == 0 { break }
+        out.push(cert)
     }
     let _ = Sys.bio_free(bio)
     // Reading past the last one leaves an error behind.
@@ -364,13 +364,13 @@ priv fn read_certs(pem: str) -> Vec<u64> needs { Sys } {
     out
 }
 
-priv fn free_certs(certs: Vec<u64>) needs { Sys } { for c in certs { Sys.x509_free(c) } }
+priv fn free_certs(certs: Vec<u64>) needs { Sys } { for cert in certs { Sys.x509_free(cert) } }
 
-priv fn identify(ctx: u64, id: Identity, name: str) needs { Sys } fails { http.ClientError } {
+priv fn use_identity(ctx: u64, id: Identity, name: str) needs { Sys } fails { http.ClientError } {
     let certs = read_certs(id.certificate)
     defer free_certs(certs)
     if certs.is_empty() { fail tls_error(name, .Handshake, "there is no certificate in the client certificate's PEM text") }
-    if Sys.ctx_use_cert(ctx, certs[0]) != 1 { fail tls_error(name, .Handshake, "client certificate: ${why()}") }
+    if Sys.ctx_use_cert(ctx, certs[0]) != 1 { fail tls_error(name, .Handshake, "client certificate: ${last_error()}") }
     // The rest are intermediates. `1` makes OpenSSL take its own reference.
     for i in 1..certs.len() { let _ = Sys.ctx_ctrl(ctx, 89, 1, certs[i]) }
     if id.key.is_empty() || id.key.len() > 16_777_216 { fail tls_error(name, .Handshake, "the client key is empty") }
@@ -380,7 +380,7 @@ priv fn identify(ctx: u64, id: Identity, name: str) needs { Sys } fails { http.C
     let empty: [u8; 1] = [0]
     let key = Sys.pem_key(bio, 0, 0, empty)
     let _ = Sys.bio_free(bio)
-    if key == 0 { fail tls_error(name, .Handshake, "client key: ${why()}") }
+    if key == 0 { fail tls_error(name, .Handshake, "client key: ${last_error()}") }
     let used = Sys.ctx_use_key(ctx, key)
     Sys.key_free(key)
     if used != 1 || Sys.ctx_check_key(ctx) != 1 { fail tls_error(name, .Handshake, "the client key doesn't belong to the client certificate") }
@@ -389,15 +389,15 @@ priv fn identify(ctx: u64, id: Identity, name: str) needs { Sys } fails { http.C
 /// Says which server we expect. OpenSSL checks nothing about the name unless it's told.
 priv fn expect_name(ssl: u64, name: str, skip: bool) needs { Sys } fails { http.ClientError } {
     let bare = if name.starts_with("[") && name.ends_with("]") { name[1..name.len() - 1].clone() } else { name.clone() }
-    let .Some(c) = c_text(bare) else { fail tls_error(name, .HostnameMismatch, "the server name isn't valid") }
+    let .Some(c_name) = c_text(bare) else { fail tls_error(name, .HostnameMismatch, "the server name isn't valid") }
     if bare.is_empty() { fail tls_error(name, .HostnameMismatch, "the server name is empty") }
     if http.parse_ip(bare).is_some() {
-        if !skip && Sys.param_set_ip(Sys.ssl_param(ssl), c) != 1 { fail tls_error(name, .HostnameMismatch, "the server address isn't valid") }
+        if !skip && Sys.param_set_ip(Sys.ssl_param(ssl), c_name) != 1 { fail tls_error(name, .HostnameMismatch, "the server address isn't valid") }
         return
     }
-    if !skip && Sys.ssl_set_host(ssl, c) != 1 { fail tls_error(name, .HostnameMismatch, "the server name isn't valid") }
+    if !skip && Sys.ssl_set_host(ssl, c_name) != 1 { fail tls_error(name, .HostnameMismatch, "the server name isn't valid") }
     // Tells a server with several certificates which one we want. Only for names, not addresses.
-    if Sys.ssl_ctrl(ssl, 55, 0, c) != 1 { fail tls_error(name, .Handshake, "OpenSSL: ${why()}") }
+    if Sys.ssl_ctrl(ssl, 55, 0, c_name) != 1 { fail tls_error(name, .Handshake, "OpenSSL: ${last_error()}") }
 }
 
 priv fn deadline_of(timeout_ns: Option<u64>) -> Option<u64> needs { std.sys.Clock } {
@@ -429,7 +429,7 @@ priv fn wait(fd: i32, flag: std.sys.InterestFlag, deadline: Option<u64>) -> Wait
     }
 }
 
-priv fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut p) ?? () }
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut poller) ?? () }
 
 /// Nothing is wrong: the socket wasn't ready, or a signal arrived (`EINTR`).
 priv fn try_again(kind: std.sys.IoKind) -> bool {
@@ -437,100 +437,100 @@ priv fn try_again(kind: std.sys.IoKind) -> bool {
 }
 
 /// Sends what OpenSSL has ready. `false` when `deadline` came first, with the rest kept for later.
-priv fn flush(mut c: Conn, deadline: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
+priv fn flush(mut conn: Conn, deadline: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
     let buf: [u8; 16384] = [0; 16384]
     let got: [u64; 1] = [0]
-    while Sys.bio_read(c.outgoing, mut buf, mut got) == 1 && got[0] > 0 { c.unsent.push_bytes(buf[0..got[0]]) }
-    while c.sent < c.unsent.len() {
-        let raw = std.os.from_raw(c.fd)
-        let sent: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(raw, c.unsent, c.sent)
+    while Sys.bio_read(conn.outgoing, mut buf, mut got) == 1 && got[0] > 0 { conn.unsent.push_bytes(buf[0..got[0]]) }
+    while conn.sent < conn.unsent.len() {
+        let raw = std.os.from_raw(conn.fd)
+        let sent: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(raw, conn.unsent, conn.sent)
         let _ = std.os.into_raw(move raw)
         match sent {
-            .Ok(n) => c.sent += n,
-            .Err(e) => {
-                if !try_again(e.kind) { fail broken(mut c, .Closed, "can't send: the connection closed") }
-                if wait(c.fd, .Writable, deadline)? == .TimedOut { return false }
+            .Ok(n) => conn.sent += n,
+            .Err(err) => {
+                if !try_again(err.kind) { fail broken(mut conn, .Closed, "can't send: the connection closed") }
+                if wait(conn.fd, .Writable, deadline)? == .TimedOut { return false }
             },
         }
     }
-    c.unsent.clear()
-    c.sent = 0
+    conn.unsent.clear()
+    conn.sent = 0
     true
 }
 
 /// Gives OpenSSL more to read. `false` when `deadline` came first.
-priv fn fill(mut c: Conn, deadline: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
+priv fn fill(mut conn: Conn, deadline: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
     let rx = std.bytes.Bytes.new()
     loop {
-        let raw = std.os.from_raw(c.fd)
+        let raw = std.os.from_raw(conn.fd)
         let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(raw, mut rx, 16_384)
         let _ = std.os.into_raw(move raw)
         match got {
             .Ok(n) => {
                 // TLS says goodbye before closing. Without that, someone may have cut the end off.
-                if n == 0 { fail broken(mut c, .Closed, "the server closed the connection without warning") }
+                if n == 0 { fail broken(mut conn, .Closed, "the server closed the connection without warning") }
                 let put: [u64; 1] = [0]
-                if Sys.bio_write(c.incoming, rx.view_of(), mut put) != 1 || put[0] != rx.len() { fail broken(mut c, .Closed, "OpenSSL is out of memory") }
+                if Sys.bio_write(conn.incoming, rx.view_of(), mut put) != 1 || put[0] != rx.len() { fail broken(mut conn, .Closed, "OpenSSL is out of memory") }
                 return true
             },
-            .Err(e) => {
-                if !try_again(e.kind) { fail broken(mut c, .Closed, "can't receive: the connection closed") }
-                if wait(c.fd, .Readable, deadline)? == .TimedOut { return false }
+            .Err(err) => {
+                if !try_again(err.kind) { fail broken(mut conn, .Closed, "can't receive: the connection closed") }
+                if wait(conn.fd, .Readable, deadline)? == .TimedOut { return false }
             },
         }
     }
 }
 
-priv fn broken(mut c: Conn, kind: http.TlsErrorKind, detail: str) -> http.ClientError {
-    c.phase = .Broken
-    tls_error(c.name, kind, detail)
+priv fn broken(mut conn: Conn, kind: http.TlsErrorKind, detail: str) -> http.ClientError {
+    conn.phase = .Broken
+    tls_error(conn.name, kind, detail)
 }
 
-priv fn shake(mut c: Conn, timeout_ns: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
-    if c.phase != .Shaking { fail tls_error(c.name, .Protocol, "the TLS handshake is already over") }
-    let asked = deadline_of(timeout_ns) ?? c.deadline
-    let deadline = std.num.min<u64>(asked, c.deadline)
+priv fn handshake(mut conn: Conn, timeout_ns: Option<u64>) -> bool needs { Machine } fails { http.ClientError } {
+    if conn.phase != .Handshaking { fail tls_error(conn.name, .Protocol, "the TLS handshake is already over") }
+    let requested = deadline_of(timeout_ns) ?? conn.deadline
+    let deadline = std.num.min<u64>(requested, conn.deadline)
     loop {
         Sys.err_clear()
-        let ret = Sys.ssl_connect(c.ssl)
+        let ret = Sys.ssl_connect(conn.ssl)
         if ret == 1 {
             // Our last message has to go before the handshake counts as done.
-            if flush(mut c, .Some(deadline))? {
-                c.phase = .Open
+            if flush(mut conn, .Some(deadline))? {
+                conn.phase = .Open
                 return true
             }
         } else {
-            let error = Sys.ssl_error(c.ssl, ret)
+            let error = Sys.ssl_error(conn.ssl, ret)
             if error != 2 {
-                let failure = refusal(mut c)
+                let failure = refusal(mut conn)
                 // Tell the server why, if it's still listening.
-                let told: Result<bool, http.ClientError> = try flush(mut c, .Some(std.sys.Clock.now()))
-                let _ = told
+                let flushed: Result<bool, http.ClientError> = try flush(mut conn, .Some(std.sys.Clock.now()))
+                let _ = flushed
                 fail failure
             }
-            if flush(mut c, .Some(deadline))? && fill(mut c, .Some(deadline))? { continue }
+            if flush(mut conn, .Some(deadline))? && fill(mut conn, .Some(deadline))? { continue }
         }
-        if std.sys.Clock.now() >= c.deadline { fail broken(mut c, .Handshake, "TLS handshake timed out") }
+        if std.sys.Clock.now() >= conn.deadline { fail broken(mut conn, .Handshake, "TLS handshake timed out") }
         return false
     }
 }
 
 /// Turns a failed handshake into an error that says what's wrong with the certificate.
-priv fn refusal(mut c: Conn) -> http.ClientError needs { Sys } {
-    let code = Sys.ssl_verify_result(c.ssl)
-    let reason = why()
+priv fn refusal(mut conn: Conn) -> http.ClientError needs { Sys } {
+    let code = Sys.ssl_verify_result(conn.ssl)
+    let reason = last_error()
     match code {
-        0 => broken(mut c, .Handshake, reason),
-        10 => broken(mut c, .Expired, "the server's certificate has expired"),
-        9 => broken(mut c, .Expired, "the server's certificate isn't valid yet"),
-        18 | 19 | 20 | 21 => broken(mut c, .UnknownCa, "the server's certificate comes from an authority we don't trust"),
-        62 | 64 => broken(mut c, .HostnameMismatch, "the server's certificate is for another name"),
-        _ => broken(mut c, .BadCert, "the server's certificate failed OpenSSL's check $code: $reason"),
+        0 => broken(mut conn, .Handshake, reason),
+        10 => broken(mut conn, .Expired, "the server's certificate has expired"),
+        9 => broken(mut conn, .Expired, "the server's certificate isn't valid yet"),
+        18 | 19 | 20 | 21 => broken(mut conn, .UnknownCa, "the server's certificate comes from an authority we don't trust"),
+        62 | 64 => broken(mut conn, .HostnameMismatch, "the server's certificate is for another name"),
+        _ => broken(mut conn, .BadCert, "the server's certificate failed OpenSSL's check $code: $reason"),
     }
 }
 
-priv fn read(mut c: Conn, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> needs { Machine } fails { http.ClientError } {
-    if c.phase != .Open { fail tls_error(c.name, .Protocol, "this TLS stream isn't open") }
+priv fn read(mut conn: Conn, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> needs { Machine } fails { http.ClientError } {
+    if conn.phase != .Open { fail tls_error(conn.name, .Protocol, "this TLS stream isn't open") }
     let out: Vec<u8> = []
     if max_bytes == 0 { return .Some(out) }
     let deadline = deadline_of(timeout_ns)
@@ -539,45 +539,45 @@ priv fn read(mut c: Conn, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec
     let want = std.num.min<u64>(max_bytes, 16_384)
     loop {
         Sys.err_clear()
-        let ret = Sys.ssl_read(c.ssl, mut buf[0..want], mut got)
+        let ret = Sys.ssl_read(conn.ssl, mut buf[0..want], mut got)
         if ret == 1 {
             out.push_bytes(buf[0..got[0]])
             return .Some(out)
         }
-        match Sys.ssl_error(c.ssl, ret) {
+        match Sys.ssl_error(conn.ssl, ret) {
             // A proper goodbye.
             6 => return .Some(out),
             2 => (),
-            _ => fail broken(mut c, .Protocol, why()),
+            _ => fail broken(mut conn, .Protocol, last_error()),
         }
-        if !flush(mut c, deadline)? || !fill(mut c, deadline)? { return .None }
+        if !flush(mut conn, deadline)? || !fill(mut conn, deadline)? { return .None }
     }
 }
 
-priv fn write(mut c: Conn, data: [u8], timeout_ns: Option<u64>) -> Option<u64> needs { Machine } fails { http.ClientError } {
-    if c.phase != .Open { fail tls_error(c.name, .Protocol, "this TLS stream isn't open") }
+priv fn write(mut conn: Conn, data: [u8], timeout_ns: Option<u64>) -> Option<u64> needs { Machine } fails { http.ClientError } {
+    if conn.phase != .Open { fail tls_error(conn.name, .Protocol, "this TLS stream isn't open") }
     let deadline = deadline_of(timeout_ns)
     // Nothing new until the last lot has gone, so memory stays small and `.None` means unsent.
-    if !flush(mut c, deadline)? { return .None }
+    if !flush(mut conn, deadline)? { return .None }
     if data.len == 0 { return .Some(0) }
     let n = std.num.min<u64>(data.len, 16_384)
     let put: [u64; 1] = [0]
     Sys.err_clear()
-    if Sys.ssl_write(c.ssl, data[0..n], mut put) != 1 { fail broken(mut c, .Protocol, why()) }
+    if Sys.ssl_write(conn.ssl, data[0..n], mut put) != 1 { fail broken(mut conn, .Protocol, last_error()) }
     // Send what will go now. The next call finishes the rest.
-    let _ = flush(mut c, .Some(std.sys.Clock.now()))?
+    let _ = flush(mut conn, .Some(std.sys.Clock.now()))?
     .Some(put[0])
 }
 
 /// Says goodbye if it can be done at once, then frees everything and closes the socket.
-priv fn finish(move c: Conn) needs { Machine } {
-    if c.phase == .Open {
+priv fn finish(move conn: Conn) needs { Machine } {
+    if conn.phase == .Open {
         Sys.err_clear()
-        let _ = Sys.ssl_shutdown(c.ssl)
-        let told: Result<bool, http.ClientError> = try flush(mut c, .Some(std.sys.Clock.now()))
-        let _ = told
+        let _ = Sys.ssl_shutdown(conn.ssl)
+        let flushed: Result<bool, http.ClientError> = try flush(mut conn, .Some(std.sys.Clock.now()))
+        let _ = flushed
     }
     Sys.err_clear()
-    Sys.ssl_free(c.ssl)
-    std.sys.Net.close(std.os.from_raw(c.fd)) ?? ()
+    Sys.ssl_free(conn.ssl)
+    std.sys.Net.close(std.os.from_raw(conn.fd)) ?? ()
 }

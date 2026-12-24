@@ -68,21 +68,21 @@ pub enum AdmissionResponse {
 
 /// The same response, with warnings for the person to see, whether or not the object is allowed. Keep each
 /// under 120 characters.
-pub fn AdmissionResponse.with_warnings(r: AdmissionResponse, warnings: Vec<str>) -> AdmissionResponse {
-    .WithWarnings { response: Box.new(r.clone()), warnings: warnings.clone() }
+pub fn AdmissionResponse.with_warnings(response: AdmissionResponse, warnings: Vec<str>) -> AdmissionResponse {
+    .WithWarnings { response: Box.new(response.clone()), warnings: warnings.clone() }
 }
 
 /// The object as a type you name, or a failure if there's none.
 pub fn AdmissionRequest.read<T: std.Json>(req: AdmissionRequest) -> T fails { kube.Error } {
-    let .Some(x) = req.object else { fail .Invalid { detail: "a delete has no new object" } }
-    x.read<T>()?
+    let .Some(object) = req.object else { fail .Invalid { detail: "a delete has no new object" } }
+    object.read<T>()?
 }
 
 /// Saves `after` instead of the object in the request. Only what differs from `AdmissionRequest.read`
 /// changes, so fields that `T` doesn't know about stay as they are.
 pub fn AdmissionRequest.patched<T: std.Json>(req: AdmissionRequest, after: T) -> AdmissionResponse fails { kube.Error } {
-    let .Some(x) = req.object else { fail .Invalid { detail: "a delete has nothing to change" } }
-    .Patched(kube.Dynamic { json: kube.changed_like(x.json, std.json.encode(x.read<T>()?), std.json.encode(after))? })
+    let .Some(object) = req.object else { fail .Invalid { detail: "a delete has nothing to change" } }
+    .Patched(kube.Dynamic { json: kube.changed_like(object.json, std.json.encode(object.read<T>()?), std.json.encode(after))? })
 }
 
 /// How to serve the webhooks, like Go's `webhook.Options`.
@@ -126,20 +126,20 @@ pub fn handle_review(path: str, body: str) -> Option<str> needs { Admission } {
 }
 
 priv fn handle_admission(path: str, body: str) -> Option<str> needs { Admission } {
-    let r: Review = try { kube.Dynamic { json: body.clone() }.read<Review>()? } catch { _ => return .None }
-    let q = r.request
-    let operation: Operation = match q.operation { "CREATE" => .Create, "UPDATE" => .Update, "DELETE" => .Delete, "CONNECT" => .Connect, _ => return .None }
+    let review: Review = try { kube.Dynamic { json: body.clone() }.read<Review>()? } catch { _ => return .None }
+    let request = review.request
+    let operation: Operation = match request.operation { "CREATE" => .Create, "UPDATE" => .Update, "DELETE" => .Delete, "CONNECT" => .Connect, _ => return .None }
     let req = AdmissionRequest {
-        path: path.clone(), operation, kind: q.kind.kind.clone(), ns: q.ns.clone(), name: q.name.clone(), object: some_object(q.object), old_object: some_object(q.old_object),
-        user_info: q.user_info.clone(), dry_run: q.dry_run,
+        path: path.clone(), operation, kind: request.kind.kind.clone(), ns: request.ns.clone(), name: request.name.clone(), object: some_object(request.object), old_object: some_object(request.old_object),
+        user_info: request.user_info.clone(), dry_run: request.dry_run,
     }
-    let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":${std.json.encode(q.uid)}"
+    let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":${std.json.encode(request.uid)}"
     let response = Admission.handle(req)
     let warnings: Vec<str> = []
     // The innermost ones were added first.
     while response is .WithWarnings { response: inner, warnings: more } {
         let all = more.clone()
-        for w in warnings { all.push(w.clone()) }
+        for warning in warnings { all.push(warning.clone()) }
         warnings = all
         response = inner.get().clone()
     }
@@ -150,7 +150,7 @@ priv fn handle_admission(path: str, body: str) -> Option<str> needs { Admission 
         .WithWarnings { .. } => "$start,\"allowed\":true}}",
         .Denied { message } => "$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":${std.json.encode(message)}}}}",
         .Patched { object } => {
-            let patch = kube.json_patch(q.object, object.json)
+            let patch = kube.json_patch(request.object, object.json)
             if patch == "[]" { "$start,\"allowed\":true}}" } else {
                 "$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"${std.enc.base64_str(patch, .Standard)}\"}}"
             }
@@ -165,14 +165,14 @@ priv struct ConversionReview { request: ConversionRequest }
 priv struct ConversionRequest { uid: str, @std.Json(rename: "desiredAPIVersion") to: str, objects: Vec<kube.Dynamic> = [] }
 
 priv fn handle_conversion(body: str) -> Option<str> needs { Admission } {
-    let r: ConversionReview = try { std.json.decode<ConversionReview>(body)? } catch { _ => return .None }
-    let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":${std.json.encode(r.request.uid)}"
+    let review: ConversionReview = try { std.json.decode<ConversionReview>(body)? } catch { _ => return .None }
+    let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":${std.json.encode(review.request.uid)}"
     let out: Vec<str> = []
-    for x in r.request.objects {
-        if x.api_version() == r.request.to { out.push(x.json.clone()); continue }
-        try { out.push(Admission.convert(x, r.request.to)?.json.clone()) } catch {
+    for object in review.request.objects {
+        if object.api_version() == review.request.to { out.push(object.json.clone()); continue }
+        try { out.push(Admission.convert(object, review.request.to)?.json.clone()) } catch {
             // One failure fails them all, as Kubernetes wants it.
-            e => return .Some("$start,\"result\":{\"status\":\"Failure\",\"message\":${std.json.encode(e.describe())}}}}"),
+            err => return .Some("$start,\"result\":{\"status\":\"Failure\",\"message\":${std.json.encode(err.describe())}}}}"),
         }
     }
     .Some("$start,\"result\":{\"status\":\"Success\"},\"convertedObjects\":[${std.text.join(out, ",")}]}}")
@@ -183,7 +183,7 @@ priv const REVIEW_MAX: u64 = 8_388_608
 
 /// Sends each request to a worker, so a slow one doesn't hold up the rest.
 priv layer WebhookPages: http.Exchange {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, "/{path}", 0, .Worker { max_bytes: .Some(REVIEW_MAX) })? }
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } { builder.add_with_plan(.Post, "/{path}", 0, .Worker { max_bytes: .Some(REVIEW_MAX) })? }
     /// Only what no route matches gets here.
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(http.unmatched_response(req) ?? http.Response.status(500))
@@ -202,63 +202,63 @@ priv layer WebhookWorker: http.WorkerHandler needs { Admission } {
 
 /// How long a server goes on with the connections it has after another has taken over. Stopping drops
 /// those that haven't sent a request yet, so give them time to.
-priv const FAREWELL_MS: u64 = 5_000
+priv const OVERLAP_MS: u64 = 5_000
 
 /// Stops server number `mine` when we're cancelled, or a while after another has taken over.
-priv layer WebhookTicker(mine: u64, relay: Relay): http.Ticker needs { std.tasks.Tasks } {
+priv layer WebhookTicker(server_number: u64, handover: Handover): http.Ticker needs { std.tasks.Tasks } {
     let until: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn on_tick(now_ms: u64) -> http.TickAction {
         if cancelled() { return .Stop }
-        if relay.latest.load(.Acquire) == mine { return .Continue }
-        if until.load(.Acquire) == 0 { until.store(now_ms + relay.farewell_ms, .Release) }
+        if handover.latest.load(.Acquire) == server_number { return .Continue }
+        if until.load(.Acquire) == 0 { until.store(now_ms + handover.overlap_ms, .Release) }
         if now_ms >= until.load(.Acquire) { .Stop } else { .Continue }
     }
 }
 
 /// The network as server number `mine` sees it. It can't close `listener`, which it shares with the
 /// server that takes over, and gets no new connections once that has happened.
-priv layer SharedListener(listener: i32, mine: u64, relay: Relay): std.sys.Net needs { std.sys.Net } {
+priv layer SharedListener(listener: i32, server_number: u64, handover: Handover): std.sys.Net needs { std.sys.Net } {
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
         if fd.borrow().raw_fd() == listener { let _ = std.os.into_raw(move fd); return }
         std.sys.Net.close(move fd)?
     }
-    fn socket(f: std.sys.IpFamily, k: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.socket(f, k)? }
-    fn listen(a: std.sys.SocketAddr, o: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.listen(a, o)? }
-    fn accept(l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(mine, relay)?; std.sys.Net.accept(l)? }
-    fn accept_nonblocking(l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(mine, relay)?; std.sys.Net.accept_nonblocking(l)? }
-    fn connect(a: std.sys.SocketAddr, t: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.connect(a, t)? }
-    fn connect_start(a: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { std.sys.Net.connect_start(a)? }
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.socket(family, kind)? }
+    fn listen(address: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.listen(address, options)? }
+    fn accept(listening: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(server_number, handover)?; std.sys.Net.accept(listening)? }
+    fn accept_nonblocking(listening: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(server_number, handover)?; std.sys.Net.accept_nonblocking(listening)? }
+    fn connect(address: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.connect(address, timeout)? }
+    fn connect_start(address: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { std.sys.Net.connect_start(address)? }
     fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.connect_finish(fd)? }
     fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } { std.sys.Net.set_nonblocking(fd, on)? }
     fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } { std.sys.Net.local_port(fd)? }
-    fn send(fd: std.os.Fd, b: [u8]) fails { std.sys.IoError } { std.sys.Net.send(fd, b)? }
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { std.sys.Net.send(fd, bytes)? }
     fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } { std.sys.Net.send_from(fd, tx, from)? }
     fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_vectored2(fd, a, b)? }
-    fn try_sendfile_os(fd: std.os.Fd, f: std.sys.NativeFileFd, o: u64, n: u64) -> Option<u64> fails { std.sys.IoError } { std.sys.Net.try_sendfile_os(fd, f, o, n)? }
+    fn try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, count: u64) -> Option<u64> fails { std.sys.IoError } { std.sys.Net.try_sendfile_os(fd, file, offset, count)? }
     fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { std.sys.Net.native_fd(fd) }
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } { std.sys.Net.recv_upto(fd, mut into, max)? }
     fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Net.readable(fd)? }
     fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.shutdown_write(fd)? }
-    fn bind(fd: std.os.Fd, a: std.sys.SocketAddr) fails { std.sys.IoError } { std.sys.Net.bind(fd, a)? }
-    fn send_to(fd: std.os.Fd, a: std.sys.SocketAddr, b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_to(fd, a, b)? }
+    fn bind(fd: std.os.Fd, address: std.sys.SocketAddr) fails { std.sys.IoError } { std.sys.Net.bind(fd, address)? }
+    fn send_to(fd: std.os.Fd, address: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_to(fd, address, bytes)? }
     fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { std.sys.Net.recv_from(fd, mut into, max)? }
     fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }
 }
 
 /// Fails as if nobody were waiting to connect, once another server has taken over.
-priv fn taken_over(mine: u64, relay: Relay) fails { std.sys.IoError } {
-    if relay.latest.load(.Acquire) != mine { fail std.sys.io(std.sys.IoKind.WouldBlock, "another server has taken over") }
+priv fn taken_over(server_number: u64, handover: Handover) fails { std.sys.IoError } {
+    if handover.latest.load(.Acquire) != server_number { fail std.sys.io(std.sys.IoKind.WouldBlock, "another server has taken over") }
 }
 
-priv fn read_pair(folder: str) -> (str, str) needs { std.sys.Fs } fails { kube.Error } {
+priv fn read_certificate(folder: str) -> (str, str) needs { std.sys.Fs } fails { kube.Error } {
     try { (std.sys.Fs.read_text("$folder/tls.crt")?, std.sys.Fs.read_text("$folder/tls.key")?) } catch {
         _ => fail kube.Error.Invalid { detail: "can't read tls.crt and tls.key in $folder" },
     }
 }
 
 /// Whether the two belong together. While they're being replaced they may not.
-priv fn is_pair(pair: (str, str)) -> bool { try { server_with(pair)?.close(); true } catch { _ => false } }
+priv fn is_valid_pair(pair: (str, str)) -> bool { try { server_with(pair)?.close(); true } catch { _ => false } }
 
 priv fn server_with(pair: (str, str)) -> tls.TlsServer fails { kube.Error } {
     try {
@@ -271,60 +271,60 @@ priv fn server_with(pair: (str, str)) -> tls.TlsServer fails { kube.Error } {
 pub bundle WebhookUses = { Admission, std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log }
 
 /// Serves the webhooks until cancelled. `serve_with_webhooks` does this for you.
-pub fn serve_webhooks(h: WebhookOptions) needs { WebhookUses } fails { kube.Error } { serve_webhooks_until_renewed(h, 10_000, FAREWELL_MS)? }
+pub fn serve_webhooks(options: WebhookOptions) needs { WebhookUses } fails { kube.Error } { serve_webhooks_until_renewed(options, 10_000, OVERLAP_MS)? }
 
 /// How the servers and the task that looks after them talk.
-priv struct Relay {
+priv struct Handover {
     /// The next server's number, certificate and key.
     pairs: std.sync.Channel<(u64, (str, str))>,
     /// The number of the server that takes new connections.
     latest: std.sync.Atomic<u64>,
-    farewell_ms: u64,
+    overlap_ms: u64,
     /// Servers that are about to start.
-    up: std.sync.Channel<http.ServerHandle>,
+    started: std.sync.Channel<http.ServerHandle>,
     failed: std.sync.Channel<kube.Error>,
 }
 
-priv fn end_relay(move r: Relay) {
-    let Relay { pairs, latest: _, farewell_ms: _, up, failed } = move r
+priv fn release_handover(move handover: Handover) {
+    let Handover { pairs, latest: _, overlap_ms: _, started, failed } = move handover
     std.sync.Channel.release(move pairs)
-    std.sync.Channel.close_drain(move up) { move h => http.ServerHandle.release(move h) }
+    std.sync.Channel.close_drain(move started) { move server => http.ServerHandle.release(move server) }
     std.sync.Channel.release(move failed)
 }
 
 /// Looks for a new certificate every `every_ms`. A server can't change its certificate, so when there's
 /// a new one, another server starts on the same listener before the old one stops.
-priv fn serve_webhooks_until_renewed(h: WebhookOptions, every_ms: u64, farewell_ms: u64) needs { WebhookUses } fails { kube.Error } {
-    let pair = read_pair(h.cert_dir)?
-    let listener = try { http.listen_on(http.ANY_ADDR, h.port)? } catch {
-        _ => fail kube.Error.Invalid { detail: "can't serve webhooks on port ${h.port}: is something else using it?" },
+priv fn serve_webhooks_until_renewed(options: WebhookOptions, every_ms: u64, overlap_ms: u64) needs { WebhookUses } fails { kube.Error } {
+    let pair = read_certificate(options.cert_dir)?
+    let listener = try { http.listen_on(http.ANY_ADDR, options.port)? } catch {
+        _ => fail kube.Error.Invalid { detail: "can't serve webhooks on port ${options.port}: is something else using it?" },
     }
     defer std.sys.Net.close_quiet(move listener)
     let raw = listener.borrow().raw_fd()
-    let relay = Relay { pairs: std.sync.Channel.unbounded(), latest: std.sync.Atomic.new<u64>(1), farewell_ms, up: std.sync.Channel.unbounded(), failed: std.sync.Channel.unbounded() }
-    defer end_relay(move relay)
+    let handover = Handover { pairs: std.sync.Channel.unbounded(), latest: std.sync.Atomic.new<u64>(1), overlap_ms, started: std.sync.Channel.unbounded(), failed: std.sync.Channel.unbounded() }
+    defer release_handover(move handover)
     let end: Result<(), kube.Error> = scope {
         let servers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let _ = relay.pairs.send((1, pair.clone()))
-        servers.push_linear(fork { serve_pair(h, raw, relay) })
+        let _ = handover.pairs.send((1, pair.clone()))
+        servers.push_linear(fork { serve_with_certificate(options, raw, handover) })
         let end: Result<(), kube.Error> = try {
-            let now = next_up(relay)?
-            let looked = std.sys.Clock.now()
+            let now = wait_for_server(handover)?
+            let checked_at = std.sys.Clock.now()
             let number: u64 = 1
             while !cancelled() {
                 std.tasks.sleep(std.time.millis(250)) ?? ()
-                if relay.failed.try_recv() is .Ok(e) { now.shutdown(); http.ServerHandle.release(move now); fail e }
-                if std.sys.Clock.now() < looked + every_ms * 1_000_000 { continue }
-                looked = std.sys.Clock.now()
-                let new = read_pair(h.cert_dir) ?? pair.clone()
-                if new.0 == pair.0 || !is_pair(new) { continue }
+                if handover.failed.try_recv() is .Ok(err) { now.shutdown(); http.ServerHandle.release(move now); fail err }
+                if std.sys.Clock.now() < checked_at + every_ms * 1_000_000 { continue }
+                checked_at = std.sys.Clock.now()
+                let new = read_certificate(options.cert_dir) ?? pair.clone()
+                if new.0 == pair.0 || !is_valid_pair(new) { continue }
                 number += 1
-                let _ = relay.pairs.send((number, new.clone()))
-                servers.push_linear(fork { serve_pair(h, raw, relay) })
+                let _ = handover.pairs.send((number, new.clone()))
+                servers.push_linear(fork { serve_with_certificate(options, raw, handover) })
                 // If it doesn't come up, the old one goes on, and we try again next time.
-                let next = try { next_up(relay)? } catch { e => { std.Log.warn("the webhooks' new certificate: ${e.describe()}"); continue } }
+                let next = try { wait_for_server(handover)? } catch { err => { std.Log.warn("the webhooks' new certificate: ${err.describe()}"); continue } }
                 // From here on the old one takes no more connections, and `WebhookTicker` ends it in a while.
-                relay.latest.store(number, .Release)
+                handover.latest.store(number, .Release)
                 http.ServerHandle.release(std.mem.replace(mut now, move next))
                 pair = new
                 std.Log.info("the webhooks' certificate has changed")
@@ -332,20 +332,20 @@ priv fn serve_webhooks_until_renewed(h: WebhookOptions, every_ms: u64, farewell_
             now.shutdown()
             http.ServerHandle.release(move now)
         }
-        for t in move servers { std.tasks.Task.join_ok(move t) }
+        for server in move servers { std.tasks.Task.join_ok(move server) }
         end
     }
-    if end is .Err(e) { fail e.clone() }
+    if end is .Err(err) { fail err.clone() }
 }
 
 /// Waits for the server that was started last to be ready.
-priv fn next_up(relay: Relay) -> http.ServerHandle needs { std.tasks.Tasks } fails { kube.Error } {
+priv fn wait_for_server(handover: Handover) -> http.ServerHandle needs { std.tasks.Tasks } fails { kube.Error } {
     // Ten seconds is plenty.
     for _ in 0..1_000 {
-        if relay.failed.try_recv() is .Ok(e) { fail e }
-        if relay.up.try_recv() is .Ok(h) {
-            while !h.is_ready() && !h.is_done() && !cancelled() { std.tasks.sleep(std.time.millis(5)) ?? () }
-            return move h
+        if handover.failed.try_recv() is .Ok(err) { fail err }
+        if handover.started.try_recv() is .Ok(server) {
+            while !server.is_ready() && !server.is_done() && !cancelled() { std.tasks.sleep(std.time.millis(5)) ?? () }
+            return move server
         }
         std.tasks.sleep(std.time.millis(10)) ?? ()
         if cancelled() { break }
@@ -354,33 +354,33 @@ priv fn next_up(relay: Relay) -> http.ServerHandle needs { std.tasks.Tasks } fai
 }
 
 /// Serves with one certificate until it's told to stop, then finishes what it has begun.
-priv fn serve_pair(h: WebhookOptions, listener: i32, relay: Relay) needs { WebhookUses } {
+priv fn serve_with_certificate(options: WebhookOptions, listener: i32, handover: Handover) needs { WebhookUses } {
     let end: Result<(), kube.Error> = try {
-        let (mine, pair): (u64, (str, str)) = relay.pairs.recv() ?? (0, ("", ""))
+        let (server_number, pair): (u64, (str, str)) = handover.pairs.recv() ?? (0, ("", ""))
         // During a change two servers have workers, so leave room for both.
-        let workers = std.num.clamp<u64>(h.workers, 1, std.num.max<u64>(http.WorkerPool.max_workers() / 2, 1))
+        let workers = std.num.clamp<u64>(options.workers, 1, std.num.max<u64>(http.WorkerPool.max_workers() / 2, 1))
         let pool = try { http.WorkerPool.new(http.WorkerConfig { workers, offload: http.OffloadOptions { max_in_flight: 1_000, retry_after_secs: .None } })? } catch {
             _ => fail kube.Error.Invalid { detail: "can't have $workers webhook workers" },
         }
         defer pool.release()
-        let side = server_with(pair)?
-        let config = http.ServerConfig { addr: http.ANY_ADDR, port: h.port, config: http.Config { max_body: REVIEW_MAX }, tick_ms: .Some(250), drain_ms: 5_000 }
-        let (server, handle) = http.BoundServer.from_listener(std.os.from_raw(listener), .Tcp { addr: http.ANY_ADDR, port: h.port }, move config)
-        match relay.up.try_send(move handle) { .Ok(_) => (), .Err(.Full { item }) | .Err(.Closed { item }) => http.ServerHandle.release(move item) }
-        run_server(pool, listener, mine, relay, move server, move side)?
+        let tls_server = server_with(pair)?
+        let config = http.ServerConfig { addr: http.ANY_ADDR, port: options.port, config: http.Config { max_body: REVIEW_MAX }, tick_ms: .Some(250), drain_ms: 5_000 }
+        let (server, handle) = http.BoundServer.from_listener(std.os.from_raw(listener), .Tcp { addr: http.ANY_ADDR, port: options.port }, move config)
+        match handover.started.try_send(move handle) { .Ok(_) => (), .Err(.Full { item }) | .Err(.Closed { item }) => http.ServerHandle.release(move item) }
+        run_server(pool, listener, server_number, handover, move server, move tls_server)?
     }
-    if end is .Err(e) { let _ = relay.failed.send(e.clone()) }
+    if end is .Err(err) { let _ = handover.failed.send(err.clone()) }
 }
 
-priv fn run_server(pool: http.WorkerPool, listener: i32, mine: u64, relay: Relay, move server: http.BoundServer, move side: tls.TlsServer) needs { WebhookUses } fails { kube.Error } {
-    let ran: Result<(), kube.Error> = provide { http.SseHub.None } { scope {
-        let working = fork { provide { WebhookWorker } { pool.run() } }
-        let ran: Result<(), kube.Error> = provide { SharedListener(listener, mine, relay), WebhookPages, WebhookTicker(mine, relay), http.WorkerLane.FromPool(pool), http.PipeLane.None } {
-            try { server.run_tls(move side)?; .Ok(()) } catch { _ => .Err(kube.Error.Invalid { detail: "the webhook server failed" }) }
+priv fn run_server(pool: http.WorkerPool, listener: i32, server_number: u64, handover: Handover, move server: http.BoundServer, move tls_server: tls.TlsServer) needs { WebhookUses } fails { kube.Error } {
+    let result: Result<(), kube.Error> = provide { http.SseHub.None } { scope {
+        let worker_task = fork { provide { WebhookWorker } { pool.run() } }
+        let result: Result<(), kube.Error> = provide { SharedListener(listener, server_number, handover), WebhookPages, WebhookTicker(server_number, handover), http.WorkerLane.FromPool(pool), http.PipeLane.None } {
+            try { server.run_tls(move tls_server)?; .Ok(()) } catch { _ => .Err(kube.Error.Invalid { detail: "the webhook server failed" }) }
         }
         pool.close()
-        std.tasks.Task.join_ok(move working)
-        ran
+        std.tasks.Task.join_ok(move worker_task)
+        result
     } }
-    if ran is .Err(e) { fail e.clone() }
+    if result is .Err(err) { fail err.clone() }
 }

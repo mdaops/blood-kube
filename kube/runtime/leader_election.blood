@@ -37,22 +37,22 @@ pub struct LeaderElectionConfig {
 
 /// The lease as last seen, and when we first saw it like that. Other machines' clocks may be
 /// wrong, so a lease expires by how long *we* have watched it stay the same.
-priv struct Sighting { version: str, at_ns: u64 }
+priv struct ObservedLease { version: str, at_ns: u64 }
 
 /// Whether a copy whose last successful attempt began at `last` may lead at `now`. Nobody else can take
 /// the lease until it has stood still for longer than this.
-priv fn may_lead(e: LeaderElectionConfig, last: u64, now: u64) -> bool { now < last + e.renew_deadline_ms * 1_000_000 }
+priv fn may_lead(config: LeaderElectionConfig, last: u64, now: u64) -> bool { now < last + config.renew_deadline_ms * 1_000_000 }
 
 /// How long a leader may sleep before it renews: never past its deadline, or it would lead for too long.
-priv fn nap_ns(e: LeaderElectionConfig, last: u64, now: u64) -> u64 {
-    let end = last + e.renew_deadline_ms * 1_000_000
-    std.num.min<u64>(e.retry_period_ms * 1_000_000, end - std.num.min<u64>(end, now))
+priv fn renew_wait_ns(config: LeaderElectionConfig, last: u64, now: u64) -> u64 {
+    let end = last + config.renew_deadline_ms * 1_000_000
+    std.num.min<u64>(config.retry_period_ms * 1_000_000, end - std.num.min<u64>(end, now))
 }
 
 /// Whether we may take a lease that `holder` has, and that we've watched stand still since `seen_at`.
 /// We go by the holder's own promise, which may be longer than ours.
-priv fn is_free(e: LeaderElectionConfig, holder: str, promised_ms: u64, seen_at: u64, now: u64) -> bool {
-    holder.is_empty() || holder == e.identity || now >= seen_at + std.num.max<u64>(promised_ms, e.lease_duration_ms) * 1_000_000
+priv fn is_free(config: LeaderElectionConfig, holder: str, promised_ms: u64, seen_at: u64, now: u64) -> bool {
+    holder.is_empty() || holder == config.identity || now >= seen_at + std.num.max<u64>(promised_ms, config.lease_duration_ms) * 1_000_000
 }
 
 /// Waits to become the leader, then runs `lead`. Fails with `LostLease`, and cancels `lead`, if it
@@ -61,78 +61,78 @@ priv fn is_free(e: LeaderElectionConfig, holder: str, promised_ms: u64, seen_at:
 ///
 /// Cancelling reaches `lead` where it sleeps or waits for the network, so a long calculation
 /// should check for itself.
-pub fn run_leader_election(e: LeaderElectionConfig, lead: || -> Result<(), kube.Error>)
+pub fn run_leader_election(config: LeaderElectionConfig, lead: || -> Result<(), kube.Error>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
-    if e.identity.is_empty() || e.renew_deadline_ms >= e.lease_duration_ms || e.retry_period_ms >= e.renew_deadline_ms {
+    if config.identity.is_empty() || config.renew_deadline_ms >= config.lease_duration_ms || config.retry_period_ms >= config.renew_deadline_ms {
         fail .Invalid { detail: "an election needs an identity, and retry < renew deadline < lease" }
     }
-    let who = label("name", e.name)
-    Metrics.set("leader_election_master_status", who, 0)
-    let seen = Sighting { version: "", at_ns: 0 }
+    let labels = label("name", config.name)
+    Metrics.set("leader_election_master_status", labels, 0)
+    let observed = ObservedLease { version: "", at_ns: 0 }
     let started: u64 = 0
     loop {
         started = std.sys.Clock.now()
         // The reply can take so long that someone else has the lease by now.
-        if try_lead(e, mut seen)? == .Ours && may_lead(e, started, std.sys.Clock.now()) { break }
-        try { std.tasks.sleep(jittered(e.retry_period_ms))? } catch { std.tasks.Cancelled { .. } => return }
+        if try_acquire_or_renew(config, mut observed)? == .Ours && may_lead(config, started, std.sys.Clock.now()) { break }
+        try { std.tasks.sleep(jittered(config.retry_period_ms))? } catch { std.tasks.Cancelled { .. } => return }
     }
-    std.Log.info("${e.identity} is the leader of ${e.name}")
-    Metrics.set("leader_election_master_status", who, 1)
+    std.Log.info("${config.identity} is the leader of ${config.name}")
+    Metrics.set("leader_election_master_status", labels, 1)
     // Renewing gets a task of its own. If that fails it cancels the scope, which stops `lead`.
     let lost: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move lost)
     let end: Result<(), kube.Error> = .Ok(())
     scope {
         // The token has to outlive the task that uses it, hence the second scope.
-        let all = std.tasks.scope_token()
+        let work_scope = std.tasks.scope_token()
         scope {
-            let keeper = fork {
-                let kept: Result<(), kube.Error> = try keep(e, seen, started)
-                if kept is .Err(err) {
+            let renew_task = fork {
+                let result: Result<(), kube.Error> = try renew_until_lost(config, observed, started)
+                if result is .Err(err) {
                     let _ = lost.send(err.clone())
-                    all.cancel()
+                    work_scope.cancel()
                 }
             }
             end = lead()
-            std.tasks.Task.cancel(move keeper)
+            std.tasks.Task.cancel(move renew_task)
         }
     }
-    Metrics.set("leader_election_master_status", who, 0)
+    Metrics.set("leader_election_master_status", labels, 0)
     if lost.try_recv() is .Ok(err) { fail err.clone() }
     // A cancelled task can't use the network, so then the lease just runs out.
-    if !cancelled() { release(e) }
+    if !cancelled() { release(config) }
     if end is .Err(err) { fail err.clone() }
 }
 
 /// Renews until cancelled. `last` is when the latest successful attempt began, never when it
 /// ended, so a slow reply can't make the lease look fresher than it is.
-priv fn keep(e: LeaderElectionConfig, first: Sighting, started: u64)
+priv fn renew_until_lost(config: LeaderElectionConfig, first: ObservedLease, started: u64)
     needs { kube.Server, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
-    let seen = Sighting { version: first.version.clone(), at_ns: first.at_ns }
+    let observed = ObservedLease { version: first.version.clone(), at_ns: first.at_ns }
     let last = started
     loop {
-        try { std.tasks.sleep(std.time.Duration { ns: nap_ns(e, last, std.sys.Clock.now()).to_i64() })? } catch { std.tasks.Cancelled { .. } => return }
+        try { std.tasks.sleep(std.time.Duration { ns: renew_wait_ns(config, last, std.sys.Clock.now()).to_i64() })? } catch { std.tasks.Cancelled { .. } => return }
         let began = std.sys.Clock.now()
-        if !may_lead(e, last, began) { fail .LostLease { detail: "couldn't renew ${e.name} in ${e.renew_deadline_ms} ms" } }
+        if !may_lead(config, last, began) { fail .LostLease { detail: "couldn't renew ${config.name} in ${config.renew_deadline_ms} ms" } }
         // A call that hangs must not outlive the lease.
-        let left = std.time.Duration { ns: (last + e.renew_deadline_ms * 1_000_000 - began).to_i64() }
-        let ours: Option<(Claim, Sighting)> = try { .Some(with_timeout(left) { renew(e, seen)? }) } catch {
+        let left = std.time.Duration { ns: (last + config.renew_deadline_ms * 1_000_000 - began).to_i64() }
+        let attempt: Option<(Claim, ObservedLease)> = try { .Some(with_timeout(left) { renew(config, observed)? }) } catch {
             std.tasks.Timeout { .. } => .None,
             err => {
-                std.Log.warn("renewing ${e.name}: ${err.describe()}")
+                std.Log.warn("renewing ${config.name}: ${err.describe()}")
                 .None
             },
         }
-        let .Some(answer) = ours else { continue }
-        seen = answer.1.clone()
+        let .Some(answer) = attempt else { continue }
+        observed = answer.1.clone()
         if answer.0 == .Ours { last = began }
-        if answer.0 == .Theirs { fail .LostLease { detail: "someone else holds ${e.name}" } }
+        if answer.0 == .Theirs { fail .LostLease { detail: "someone else holds ${config.name}" } }
     }
 }
 
-priv fn renew(e: LeaderElectionConfig, seen: Sighting) -> (Claim, Sighting) needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
-    let now = seen.clone()
-    let claim = try_lead(e, mut now)?
+priv fn renew(config: LeaderElectionConfig, observed: ObservedLease) -> (Claim, ObservedLease) needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let now = observed.clone()
+    let claim = try_acquire_or_renew(config, mut now)?
     (claim, now)
 }
 
@@ -145,29 +145,29 @@ priv enum Claim {
 }
 
 /// Takes or renews the lease if we may.
-priv fn try_lead(e: LeaderElectionConfig, mut seen: Sighting) -> Claim needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
-    let api: kube.Api<Lease> = kube.Api.namespaced(e.ns)
+priv fn try_acquire_or_renew(config: LeaderElectionConfig, mut observed: ObservedLease) -> Claim needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let api: kube.Api<Lease> = kube.Api.namespaced(config.ns)
     let now_text = micro_time(std.sys.Clock.wall())
     let mine = LeaseSpec {
-        holder: .Some(e.identity.clone()), duration_seconds: .Some((e.lease_duration_ms / 1_000).to_i64()),
+        holder: .Some(config.identity.clone()), duration_seconds: .Some((config.lease_duration_ms / 1_000).to_i64()),
         acquire_time: .Some(now_text.clone()), renew_time: .Some(now_text.clone()), transitions: .Some(0),
     }
-    let found = api.get_opt(e.name)?
+    let found = api.get_opt(config.name)?
     let .Some(lease) = found else {
         return try {
-            let _ = api.create(Lease { metadata: kube.ObjectMeta.named(e.name), spec: mine })?
+            let _ = api.create(Lease { metadata: kube.ObjectMeta.named(config.name), spec: mine })?
             .Ours
         } catch { err => if err.is_conflict() { .Unsure } else { fail err } }
     }
     let now = std.sys.Clock.now()
-    if lease.metadata.resource_version != seen.version {
-        seen.version = lease.metadata.resource_version.clone()
-        seen.at_ns = now
+    if lease.metadata.resource_version != observed.version {
+        observed.version = lease.metadata.resource_version.clone()
+        observed.at_ns = now
     }
     let holder = lease.spec.holder.clone() ?? ""
     let promised = std.num.max<i64>(lease.spec.duration_seconds ?? 0, 0).to_u64() * 1_000
-    if !is_free(e, holder, promised, seen.at_ns, now) { return .Theirs }
-    if holder == e.identity {
+    if !is_free(config, holder, promised, observed.at_ns, now) { return .Theirs }
+    if holder == config.identity {
         mine.acquire_time = lease.spec.acquire_time.clone()
         mine.transitions = lease.spec.transitions
     } else {
@@ -182,15 +182,15 @@ priv fn try_lead(e: LeaderElectionConfig, mut seen: Sighting) -> Claim needs { k
 
 /// Gives the lease up if this copy still has it, so the next needn't wait for it to run out. Call it
 /// after cancelling `run_leader_election`, once the work has stopped: a cancelled task can't do it for itself.
-pub fn release(e: LeaderElectionConfig) needs { kube.Server, std.Log } {
-    let api: kube.Api<Lease> = kube.Api.namespaced(e.ns)
+pub fn release(config: LeaderElectionConfig) needs { kube.Server, std.Log } {
+    let api: kube.Api<Lease> = kube.Api.namespaced(config.ns)
     try {
-        let .Some(lease) = api.get_opt(e.name)? else { return }
-        if lease.spec.holder == .Some(e.identity.clone()) {
+        let .Some(lease) = api.get_opt(config.name)? else { return }
+        if lease.spec.holder == .Some(config.identity.clone()) {
             lease.spec.holder = .Some("")
             let _ = api.replace(lease)?
         }
-    } catch { err => std.Log.warn("releasing ${e.name}: ${err.describe()}") }
+    } catch { err => std.Log.warn("releasing ${config.name}: ${err.describe()}") }
 }
 
 /// A name no other copy will have, even one on the same machine.
@@ -200,8 +200,8 @@ pub fn identity() -> str needs { std.sys.Env, std.sys.Random } fails { kube.Erro
 }
 
 /// `metav1.MicroTime`, which insists on six decimals.
-priv fn micro_time(t: std.time.Timestamp) -> str {
-    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - t.ns % 1_000_000_000 })
-    let micros = "${1_000_000 + t.ns % 1_000_000_000 / 1_000}"
+priv fn micro_time(time: std.time.Timestamp) -> str {
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: time.ns - time.ns % 1_000_000_000 })
+    let micros = "${1_000_000 + time.ns % 1_000_000_000 / 1_000}"
     "${whole.replace("Z", "")}.${micros[1..7]}Z"
 }

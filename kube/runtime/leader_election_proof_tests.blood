@@ -4,7 +4,7 @@
 /// Up to three copies compete for one lease. Any request or reply can be slow or lost, and a write can
 /// reach the server long after its sender gave up on it. A copy can finish or be stopped at any moment,
 /// and come back under a new name. When to stop, sleep and take over is decided by the real functions:
-/// `may_lead`, `nap_ns` and `is_free`.
+/// `may_lead`, `renew_wait_ns` and `is_free`.
 ///
 /// What it takes for granted:
 ///
@@ -102,7 +102,7 @@ priv fn newcomer() -> Rival {
 
 priv fn nap_of(m: Race, i: u64, renewed: u8) -> u8 {
     if m.slip == .LongNap { return m.times[i].2 }
-    (nap_ns(election(m, i), ago(renewed), NOW) / 1_000_000).to_u8()
+    (renew_wait_ns(election(m, i), ago(renewed), NOW) / 1_000_000).to_u8()
 }
 
 priv fn in_time(m: Race, i: u64, age: u8) -> bool { may_lead(election(m, i), ago(age), NOW) }
