@@ -1,0 +1,110 @@
+/// One scenario through the whole client. It returns what happened, leaving out versions and
+/// uids, so a real cluster and the in-memory server should give exactly the same lines.
+namespace demo
+
+priv fn describe_error(err: kube.Error) -> str {
+    if err.is_already_exists() { "already exists" } else if err.is_conflict() { "conflict" } else if err.is_not_found() { "not found" } else { err.describe() }
+}
+
+priv fn config_map(name: str, value: str) -> kube.core.v1.ConfigMap {
+    let data: Map<str, str> = Map.new()
+    data.insert("k", value.clone())
+    let meta = kube.ObjectMeta.named(name)
+    meta.labels.insert("demo", "yes")
+    kube.core.v1.ConfigMap { metadata: meta, data }
+}
+
+priv fn format_config_map(config_map: kube.core.v1.ConfigMap) -> str {
+    let keys = config_map.data.keys()
+    keys.sort()
+    let out = "${config_map.metadata.name}:"
+    for key in keys { out.push(" $key=${config_map.data.get(key) ?? "?"}") }
+    out
+}
+
+priv fn format_site(site: Site) -> str {
+    let ready = if site.status is .Some(status) { if status.ready { "ready" } else { "not ready" } } else { "no status" }
+    "${site.metadata.name} ${site.spec.host} x${site.spec.replicas} generation ${site.metadata.generation ?? 0} $ready${if site.metadata.is_deleting() { " deleting" } else { "" }}"
+}
+
+pub fn run_scenario(ns: str) -> Vec<str> needs { kube.Server } fails { kube.Error } {
+    let lines: Vec<str> = []
+    let config_maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced(ns)
+    let sites: kube.Api<Site> = kube.Api.namespaced(ns)
+    let list_options = kube.ListOptions { label_selector: "demo=yes", ..std.Default.default() }
+    let start_version = config_maps.list(list_options)?.metadata.resource_version.clone()
+
+    let created = config_maps.create(config_map("demo-a", "1"))?
+    lines.push("create ${format_config_map(created)}")
+    lines.push(try { format_config_map(config_maps.create(config_map("demo-a", "2"))?) } catch { err => "create again: ${describe_error(err)}" })
+    lines.push("patch ${format_config_map(config_maps.patch("demo-a", .Merge("{\"data\":{\"theirs\":\"x\"}}"))?)}")
+    lines.push(try { format_config_map(config_maps.replace(created)?) } catch { err => "replace a stale copy: ${describe_error(err)}" })
+    let latest = config_maps.get("demo-a")?
+    latest.data.insert("k", "3")
+    lines.push("replace ${format_config_map(config_maps.replace(latest)?)}")
+
+    let apply_options = kube.ApplyOptions { field_manager: "demo" }
+    let desired = config_map("demo-b", "1")
+    desired.data.insert("extra", "y")
+    lines.push("apply ${format_config_map(config_maps.apply(desired, apply_options)?)}")
+    let applied = config_maps.apply(config_map("demo-b", "2"), apply_options)?
+    lines.push("apply without extra ${format_config_map(applied)}")
+    let reapplied = config_maps.apply(config_map("demo-b", "2"), apply_options)?
+    lines.push("same apply again ${if reapplied.metadata.resource_version == applied.metadata.resource_version { "changes nothing" } else { "makes a new version" }}")
+    let rival_options = kube.ApplyOptions { field_manager: "rival" }
+    lines.push(try { format_config_map(config_maps.apply(config_map("demo-b", "9"), rival_options)?) } catch { err => "rival apply: ${describe_error(err)}" })
+    lines.push("forced ${format_config_map(config_maps.apply(config_map("demo-b", "9"), kube.ApplyOptions { field_manager: "rival", force: true })?)}")
+    lines.push(try { format_config_map(config_maps.apply(config_map("demo-b", "2"), apply_options)?) } catch { err => "apply after losing the field: ${describe_error(err)}" })
+
+    // As read, it has metadata that the server refuses in an apply.
+    let existing = config_maps.get("demo-b")?
+    lines.push("apply what was read ${format_config_map(config_maps.apply(existing, kube.ApplyOptions { field_manager: "rival" })?)}")
+
+    for i in 0..5 { let _ = config_maps.create(config_map("demo-page-$i", "p"))? }
+    let page_options = list_options.clone()
+    page_options.limit = .Some(3)
+    let page = config_maps.list(page_options)?
+    lines.push("first page ${page.items.len()}, more: ${!page.metadata.continue_token.is_empty()}, all ${config_maps.list_all(page_options)?.items.len()}")
+    lines.push("by name ${config_maps.list(kube.ListOptions { field_selector: "metadata.name=demo-b", ..std.Default.default() })?.items.len()}")
+
+    let site = Site { metadata: kube.ObjectMeta.named("demo-site"), spec: SiteSpec { host: "a.example" } }
+    site.metadata.finalizers.push("example.com/dns")
+    site.status = .Some(SiteStatus { ready: true })
+    let created_site = sites.create(site)?
+    lines.push("site ${format_site(created_site)}")
+    created_site.status = .Some(SiteStatus { ready: true })
+    created_site.spec.host = "ignored.example"
+    lines.push("status ${format_site(sites.replace_status(created_site)?)}")
+    lines.push("spec ${format_site(sites.patch("demo-site", .Merge("{\"spec\":{\"replicas\":3},\"status\":{\"ready\":false}}"))?)}")
+    lines.push("status patch ${format_site(sites.patch_status("demo-site", .Merge("{\"spec\":{\"replicas\":9},\"status\":{\"ready\":false}}"))?)}")
+    sites.delete("demo-site", std.Default.default())?
+    let deleting_site = sites.get("demo-site")?
+    lines.push("deleted ${format_site(deleting_site)}")
+    deleting_site.metadata.finalizers.clear()
+    let _ = sites.replace(deleting_site)?
+    lines.push("finalized: ${if sites.get_opt("demo-site")?.is_none() { "gone" } else { "still there" }}")
+
+    let dynamic_sites = kube.Api.dynamic(kube.Resource.resource_type<Site>(), .Some(ns.clone()))
+    let dynamic_site = dynamic_sites.create(kube.Dynamic { json: "{\"metadata\":{\"name\":\"demo-loose\"},\"spec\":{\"host\":\"z\"}}" })?
+    lines.push("dynamic ${dynamic_site.metadata().name}, kept its spec: ${dynamic_site.json.contains("\"host\":\"z\"")}")
+    dynamic_sites.delete("demo-loose", std.Default.default())?
+
+    for item in config_maps.list_all(list_options)?.items {
+        config_maps.delete(item.metadata.name, kube.DeleteOptions { uid: .Some(item.metadata.uid.clone()), propagation: .Some(.Background), ..std.Default.default() })?
+    }
+    lines.push(try { config_maps.delete("demo-a", std.Default.default())?; "deleted twice" } catch { err => "delete again: ${describe_error(err)}" })
+
+    // Everything above, as a watch from the start tells it. Bookmarks come when the server likes.
+    let event_lines: Vec<str> = []
+    let _ = config_maps.watch(kube.WatchOptions { resource_version: start_version, label_selector: "demo=yes" }) { event =>
+        match event {
+            .Added { object } => event_lines.push("+ ${format_config_map(object)}"),
+            .Modified { object } => event_lines.push("~ ${format_config_map(object)}"),
+            .Deleted { object } => event_lines.push("- ${format_config_map(object)}"),
+            .Bookmark { .. } => (),
+        }
+        !(event is .Deleted { object } && object.metadata.name == "demo-page-4")
+    }?
+    for line in event_lines { lines.push(line.clone()) }
+    lines
+}

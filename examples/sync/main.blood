@@ -13,25 +13,25 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
         let args = std.os.args()
         try {
-            let sources = option(args, "--sources") ?? ""
-            let rules = Rules { sources: patterns(sources) ?? [] }
-            if rules.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME] [--port PORT]" } }
-            let c = kubeconfig.find(option(args, "--context"))?
-            let e = kube.runtime.LeaderElectionConfig {
-                ns: option(args, "--namespace") ?? c.ns, name: "sync-operator", identity: kube.runtime.identity()?,
+            let sources = flag(args, "--sources") ?? ""
+            let config = Config { sources: parse_patterns(sources) ?? [] }
+            if config.sources.is_empty() { fail kube.Error.Invalid { detail: "usage: sync-operator --sources NAMESPACES [--context NAME] [--namespace NAME] [--port PORT]" } }
+            let connection = kubeconfig.find(flag(args, "--context"))?
+            let leader_election = kube.runtime.LeaderElectionConfig {
+                ns: flag(args, "--namespace") ?? connection.ns, name: "sync-operator", identity: kube.runtime.identity()?,
             }
-            let port: Option<u16> = match option(args, "--port") {
-                .Some(text) => .Some(port_of(text)?),
+            let port: Option<u16> = match flag(args, "--port") {
+                .Some(text) => .Some(parse_port(text)?),
                 .None => .None,
             }
-            provide { kubeconfig.Server(c.clone()), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
+            provide { kubeconfig.Server(connection.clone()), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
                 // The election stays outside the limit, or a busy moment could cost us the lease.
-                kube.runtime.serve(e, port) { try gently(rules) }?
+                kube.runtime.serve(leader_election, port) { try run_rate_limited(config) }?
             }
             0
         } catch {
-            e => {
-                std.sys.Stdio.eprintln("sync-operator: ${e.describe()}")
+            err => {
+                std.sys.Stdio.eprintln("sync-operator: ${err.describe()}")
                 1
             },
         }
@@ -39,17 +39,17 @@ pub fn main() -> u8 {
 }
 
 /// Runs with the allowance that Go's controllers get.
-priv fn gently(rules: Rules) needs { Uses } fails { kube.Error } {
-    provide { kube.runtime.RateLimiter(20, 30, 5) } { run(rules)? }
+priv fn run_rate_limited(config: Config) needs { Uses } fails { kube.Error } {
+    provide { kube.runtime.RateLimiter(20, 30, 5) } { run(config)? }
 }
 
-priv fn port_of(text: str) -> u16 fails { kube.Error } {
-    let n = std.num.parse_u64(text) ?? 0
-    if n == 0 || n > 65_535 { fail .Invalid { detail: "--port must be from 1 to 65535" } }
-    n.to_u16()
+priv fn parse_port(text: str) -> u16 fails { kube.Error } {
+    let port = std.num.parse_u64(text) ?? 0
+    if port == 0 || port > 65_535 { fail .Invalid { detail: "--port must be from 1 to 65535" } }
+    port.to_u16()
 }
 
-priv fn option(args: Vec<str>, name: str) -> Option<str> {
+priv fn flag(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() { if args[i] == name { return args.get_cloned(i + 1) } }
     .None
 }

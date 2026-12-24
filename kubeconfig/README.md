@@ -5,8 +5,8 @@ Connects to a cluster the way `kubectl` does: with your kubeconfig, over OpenSSL
 
 ```rust
 provide { std.sys.Host, http.DnsLookup, openssl.Sys } {
-    let c = kubeconfig.load(.None)?         // or .Some("my-context")
-    provide { kubeconfig.Server(c) } {
+    let connection = kubeconfig.load(.None)?    // or .Some("my-context")
+    provide { kubeconfig.Server(connection) } {
         // use kube.Api here
     }
 }

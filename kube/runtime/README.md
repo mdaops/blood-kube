@@ -3,8 +3,8 @@
 Controllers for writing operators: the part Go's `controller-runtime` plays, or kube-rs's `kube-runtime`.
 
 ```rust
-let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
+let controller: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
+kube.runtime.run(controller) { req, cache => try reconcile(req, cache) }?
 ```
 
 | Go | Here | File |
@@ -43,10 +43,10 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 Blood can't run a caller's closure in several tasks, so you start the tasks, and each one calls `work`:
 
 ```rust
-let all = kube.runtime.Workers.open(c)?
-defer kube.runtime.Workers.close(move all)
+let workers = kube.runtime.Workers.open(controller)?
+defer kube.runtime.Workers.close(move workers)
 let max_concurrent_reconciles: u64 = 4
-std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { worker => try workers.work(worker) { req, cache => try reconcile(req, cache) } }?
 ```
 
 Number 0 also does the watching, so there must be one.
@@ -77,19 +77,19 @@ cache.linked<kube.core.v1.Secret>("home", "login")?  // those whose link leads t
 Two controllers that keep the same type can watch and store it once:
 
 ```rust
-let shared = kube.runtime.SharedInformers.open([kube.runtime.Informer { resource: namespace_type }])?
-defer kube.runtime.SharedInformers.close(move shared)
+let informers = kube.runtime.SharedInformers.open([kube.runtime.Informer { resource: namespace_type }])?
+defer kube.runtime.SharedInformers.close(move informers)
 ```
 
-Run `shared.watch()` in a task next to the controllers, and open each one with `Workers.open_sharing(c, shared)`. Without
+Run `informers.watch()` in a task next to the controllers, and open each one with `Workers.open_sharing(controller, informers)`. Without
 that task they wait for ever. A controller uses the shared copy when its own watch has the same type, selector and
 namespace, and `reconcile` reads it in the same way. [`examples/sync`](../../examples/sync/operator.blood) does this.
 
 ## Metrics, health and limits
 
 ```rust
-provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
-    kube.runtime.serve(election, .Some(8080)) {
+provide { kubeconfig.Server(connection), kube.runtime.LogToStderr, kube.runtime.Metrics.Live } {
+    kube.runtime.serve(leader_election, .Some(8080)) {
         // `work` provides `kube.runtime.RateLimiter(20, 30, 5)` around its controllers
         try work()
     }?
@@ -113,17 +113,17 @@ Kubernetes can send your program an admission request before it saves an object.
 ```rust
 layer Rules: kube.runtime.Admission {
     fn handle(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse {
-        let site = try { req.read<Site>()? } catch { e => return .Denied(e.describe()) }
+        let site = try { req.read<Site>()? } catch { err => return .Denied(err.describe()) }
         if site.spec.host == "example.com" { return .Denied("pick a real host") }
         site.spec.host = std.text.ascii_lower_str(site.spec.host)
-        try { req.patched(site)? } catch { e => .Denied(e.describe()) }
+        try { req.patched(site)? } catch { err => .Denied(err.describe()) }
     }
 }
 ```
 
 The responses are `.Allowed`, `.Denied` and `.Patched`, and `with_warnings` adds warnings to any of them. `req.patched` sends only what you changed, so fields your
-type doesn't know about stay. Provide the layer around `serve_with_webhooks(election, port, .Some(WebhookOptions {}), work)`, which
-serves on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
+type doesn't know about stay. Provide the layer around `serve_with_webhooks(leader_election, port, .Some(WebhookOptions {}), work)`,
+which serves on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
 
 - Every copy gets requests, not only the leader.
 - Each copy handles up to 8 requests at once: set `workers` in `WebhookOptions` for more or fewer. The rest wait, and past 1,000

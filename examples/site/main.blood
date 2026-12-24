@@ -15,52 +15,52 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             if args.is_empty() || args[0] == "operator" {
-                in_pod(if args.is_empty() { "" } else { std.sys.Env.var("HOSTNAME") ?? "" }, args.get_cloned(1) == .Some("webhooks"))?
+                run_in_cluster(if args.is_empty() { "" } else { std.sys.Env.var("HOSTNAME") ?? "" }, args.get_cloned(1) == .Some("webhooks"))?
             } else {
                 let ns = args.get_cloned(1) ?? "default"
-                let copy = std.sys.Env.var("DEMO_OPERATOR") ?? ""
+                let identity = std.sys.Env.var("DEMO_OPERATOR") ?? ""
                 if args.len() == 4 {
-                    direct(kube.Config { base: args[0].clone(), auth: .TokenFile(args[3].clone()) }, ns, args[2], copy)?
+                    run_with_ca_file(kube.Config { base: args[0].clone(), auth: .TokenFile(args[3].clone()) }, ns, args[2], identity)?
                 } else {
-                    run(kube.Config { base: args[0].clone() }, ns, copy, .None)?
+                    run(kube.Config { base: args[0].clone() }, ns, identity, .None)?
                 }
             }
             0
         } catch {
-            e => {
-                std.sys.Stdio.eprintln("demo: ${e.describe()}")
+            err => {
+                std.sys.Stdio.eprintln("demo: ${err.describe()}")
                 1
             },
         }
     }
 }
 
-priv bundle Machine = { kube.Wire, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+priv bundle HostServices = { kube.Wire, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 
-priv fn in_pod(copy: str, with_webhooks: bool) needs { Machine, std.sys.Env } fails { kube.Error } {
+priv fn run_in_cluster(identity: str, with_webhooks: bool) needs { HostServices, std.sys.Env } fails { kube.Error } {
     let config = kube.Config.in_cluster()?
     let ns = kube.pod_namespace()?
-    provide { kube.ClusterRoots } { run(config, ns, copy, if with_webhooks { .Some(kube.runtime.WebhookOptions {}) } else { .None })? }
+    provide { kube.ClusterRoots } { run(config, ns, identity, if with_webhooks { .Some(kube.runtime.WebhookOptions {}) } else { .None })? }
 }
 
-priv fn direct(config: kube.Config, ns: str, ca: str, copy: str) needs { Machine } fails { kube.Error } {
-    provide { kube.RootsFrom(ca.clone()) } { run(config, ns, copy, .None)? }
+priv fn run_with_ca_file(config: kube.Config, ns: str, ca_file: str, identity: str) needs { HostServices } fails { kube.Error } {
+    provide { kube.RootsFrom(ca_file.clone()) } { run(config, ns, identity, .None)? }
 }
 
-/// `copy` names this copy of the operator. Empty runs the scenario instead.
-priv fn run(config: kube.Config, ns: str, copy: str, webhooks: Option<kube.runtime.WebhookOptions>) needs { Machine } fails { kube.Error } {
+/// `identity` names this copy of the operator. Empty runs the scenario instead.
+priv fn run(config: kube.Config, ns: str, identity: str, webhooks: Option<kube.runtime.WebhookOptions>) needs { HostServices } fails { kube.Error } {
     provide { kube.Server.Live(config.clone()) } {
-        if !copy.is_empty() {
-            provide { kube.runtime.LogToStderr, demo.operator.Dns.Pretend, kube.runtime.Metrics.Null, demo.operator.Rules } { operate(ns, copy, webhooks)? }
+        if !identity.is_empty() {
+            provide { kube.runtime.LogToStderr, demo.operator.Dns.DryRun, kube.runtime.Metrics.Null, demo.operator.SiteWebhooks } { run_operator(ns, identity, webhooks)? }
             return
         }
-        let text = std.text.join(everything(ns)?, "\n")
-        try { std.sys.Stdio.write_out("$text\n")? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("demo: can't write the results") }
+        let output = std.text.join(run_scenario(ns)?, "\n")
+        try { std.sys.Stdio.write_out("$output\n")? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("demo: can't write the results") }
     }
 }
 
 /// Runs the operator until it fails or is told to stop.
-pub fn operate(ns: str, copy: str, webhooks: Option<kube.runtime.WebhookOptions>) needs { demo.operator.Uses, kube.runtime.Admission, std.sys.Signals, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { kube.Error } {
-    let e = kube.runtime.LeaderElectionConfig { ns: ns.clone(), name: "site-operator", identity: copy.clone() }
-    kube.runtime.serve_with_webhooks(e, .None, webhooks) { try demo.operator.run(ns) }?
+pub fn run_operator(ns: str, identity: str, webhooks: Option<kube.runtime.WebhookOptions>) needs { demo.operator.Uses, kube.runtime.Admission, std.sys.Signals, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { kube.Error } {
+    let leader_election = kube.runtime.LeaderElectionConfig { ns: ns.clone(), name: "site-operator", identity: identity.clone() }
+    kube.runtime.serve_with_webhooks(leader_election, .None, webhooks) { try demo.operator.run(ns) }?
 }

@@ -4,10 +4,10 @@ A typed Kubernetes client: the part of blood-kube that plays Go's `client-go`, o
 `kube-core`. The operator runtime lives in [`runtime/`](runtime/).
 
 ```rust
-let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
-let one = maps.get("settings")?
-let all = maps.list_all(std.Default.default())?
-let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
+let config_maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
+let settings = config_maps.get("settings")?
+let list = config_maps.list_all(std.Default.default())?
+let applied = config_maps.apply(settings, kube.ApplyOptions { field_manager: "my-tool" })?
 ```
 
 ## Verbs
@@ -61,13 +61,13 @@ pub struct SiteSpec {
 When a type has to change but people still use the old one, describe both, and store one of them:
 
 ```rust
-let versions = [kube.crd_version<Site>(true), kube.crd_version<old.Site>(false)]
+let versions = [kube.crd_version<Site>(true), kube.crd_version<v1alpha1.Site>(false)]
 kube.crd_with(versions, [], .Some(kube.Converter { ns: "default", service: "site-operator" }))?
 ```
 
 Kubernetes then asks your program to convert, through `convert` in the same layer as your
 [admission webhooks](runtime/#admission-webhooks). `kube.converted` does the parts that are always the same.
-[`examples/site/old.blood`](../examples/site/old.blood) is a whole example.
+[`examples/site/v1alpha1.blood`](../examples/site/v1alpha1.blood) is a whole example.
 
 - While your program is down, nobody can use a version other than the stored one, not even to read it.
 - Converting there and back must lose nothing. If one version can't hold something, keep it in an annotation.

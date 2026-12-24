@@ -4,14 +4,14 @@ namespace demo.operator
 
 /// Something outside Kubernetes that has to be cleaned up by hand.
 pub shareable service Dns {
-    fn point(host: str) fails { kube.Error };
-    fn remove(host: str) fails { kube.Error };
+    fn upsert_record(host: str) fails { kube.Error };
+    fn delete_record(host: str) fails { kube.Error };
 }
 
-/// Says what it would do.
-pub layer Dns.Pretend: Dns needs { std.Log } {
-    fn point(host: str) fails { kube.Error } { std.Log.info("dns: $host points here") }
-    fn remove(host: str) fails { kube.Error } { std.Log.info("dns: $host removed") }
+/// Only logs what it would do.
+pub layer Dns.DryRun: Dns needs { std.Log } {
+    fn upsert_record(host: str) fails { kube.Error } { std.Log.info("dns: $host points here") }
+    fn delete_record(host: str) fails { kube.Error } { std.Log.info("dns: $host removed") }
 }
 
 pub const FINALIZER: str = "example.com/dns"
@@ -20,57 +20,64 @@ pub bundle Uses = { kube.Server, kube.runtime.Metrics, Dns, std.tasks.Tasks, std
 
 pub fn run(ns: str) needs { Uses } fails { kube.Error } {
     let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
-    let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
+    let config_maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
     let deployments: kube.ResourceType = kube.Resource.resource_type<kube.apps.v1.Deployment>()
-    let c: kube.runtime.Controller<demo.Site> = kube.runtime.Controller { api: sites, owns: [maps, deployments] }
-    kube.runtime.run(c) { req, _ => try reconcile(ns, req) }?
+    let controller: kube.runtime.Controller<demo.Site> = kube.runtime.Controller { api: sites, owns: [config_maps, deployments] }
+    kube.runtime.run(controller) { req, _ => try reconcile(ns, req) }?
 }
 
 pub fn reconcile(ns: str, req: kube.runtime.Request<demo.Site>) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {
     // The finalizer means we've cleaned up before a site can go.
     let .Some(site) = req.object else { return .Done }
     let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
-    kube.runtime.finalizer(sites, site, FINALIZER, { s => try build(ns, s) }, { s => try Dns.remove(s.spec.host) })?
+    kube.runtime.finalizer(sites, site, FINALIZER, { site => try apply(ns, site) }, { site => try cleanup(site) })?
 }
 
-/// Says what should exist, every time. Apply works out what has to change.
-priv fn build(ns: str, site: demo.Site) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {
-    let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced(ns)
-    let mine = kube.ApplyOptions { field_manager: "site-operator", force: true }
+/// Undoes what Kubernetes doesn't know about. It deletes the objects that the site owns by itself.
+priv fn cleanup(site: demo.Site) needs { Dns } fails { kube.Error } { Dns.delete_record(site.spec.host)? }
+
+/// Says what should exist, every time. Server-side apply works out what has to change.
+priv fn apply(ns: str, site: demo.Site) -> kube.runtime.Action needs { kube.Server, Dns, std.Log } fails { kube.Error } {
+    let config_maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced(ns)
+    let options = kube.ApplyOptions { field_manager: "site-operator", force: true }
+    let _ = config_maps.apply(build_config_map(site), options)?
+    let deployments: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
+    let deployment = deployments.apply(build_deployment(site), options)?
+    Dns.upsert_record(site.spec.host)?
+    // The Deployment changes as its pods start, which brings us back here.
+    let status = demo.SiteStatus { ready: deployment.is_ready() }
+    if site.status != .Some(status.clone()) {
+        let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
+        let _ = sites.patch_status(site.metadata.name, .Merge("{\"status\":${std.json.encode(status)}}"))?
+        std.Log.info("${site.metadata.name} is ${if status.ready { "ready" } else { "not ready" }}")
+    }
+    .Done
+}
+
+priv fn build_config_map(site: demo.Site) -> kube.core.v1.ConfigMap {
     let meta = kube.ObjectMeta.named("${site.metadata.name}-config")
     meta.owner_references.push(kube.runtime.controller_reference(site))
     let data: Map<str, str> = Map.new()
     data.insert("host", site.spec.host.clone())
     data.insert("replicas", "${site.spec.replicas}")
-    let _ = maps.apply(kube.core.v1.ConfigMap { metadata: meta, data }, mine)?
-    let deployments: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced(ns)
-    let running = deployments.apply(deployment(site), mine)?
-    Dns.point(site.spec.host)?
-    // The Deployment changes as its pods start, which brings us back here.
-    let now = demo.SiteStatus { ready: running.is_ready() }
-    if site.status != .Some(now.clone()) {
-        let sites: kube.Api<demo.Site> = kube.Api.namespaced(ns)
-        let _ = sites.patch_status(site.metadata.name, .Merge("{\"status\":${std.json.encode(now)}}"))?
-        std.Log.info("${site.metadata.name} is ${if now.ready { "ready" } else { "not ready" }}")
-    }
-    .Done
+    kube.core.v1.ConfigMap { metadata: meta, data }
 }
 
-priv fn deployment(site: demo.Site) -> kube.apps.v1.Deployment {
+priv fn build_deployment(site: demo.Site) -> kube.apps.v1.Deployment {
     let labels: Map<str, str> = Map.new()
     labels.insert("site", site.metadata.name.clone())
     let meta = kube.ObjectMeta.named(site.metadata.name)
     meta.owner_references.push(kube.runtime.controller_reference(site))
-    let pod = kube.ObjectMeta.named("")
-    pod.labels = labels.clone()
+    let pod_meta = kube.ObjectMeta.named("")
+    pod_meta.labels = labels.clone()
     // A new host changes the pods, so they roll over to it.
-    let web = kube.core.v1.Container { name: "web", image: .Some("nginx:1.29"), env: [kube.core.v1.EnvVar { name: "HOST", value: .Some(site.spec.host.clone()) }] }
+    let container = kube.core.v1.Container { name: "web", image: .Some("nginx:1.29"), env: [kube.core.v1.EnvVar { name: "HOST", value: .Some(site.spec.host.clone()) }] }
     kube.apps.v1.Deployment {
         metadata: meta,
         spec: kube.apps.v1.DeploymentSpec {
             replicas: .Some(site.spec.replicas),
             selector: kube.meta.v1.LabelSelector { match_labels: labels },
-            template: kube.core.v1.PodTemplateSpec { metadata: .Some(pod), spec: .Some(kube.core.v1.PodSpec { containers: [web] }) },
+            template: kube.core.v1.PodTemplateSpec { metadata: .Some(pod_meta), spec: .Some(kube.core.v1.PodSpec { containers: [container] }) },
         },
     }
 }

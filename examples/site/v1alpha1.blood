@@ -1,6 +1,6 @@
 /// `Site` as it used to be, when the host was called `domain`. Objects are stored as `v1` now, and
-/// anyone who still asks for this version gets it, converted.
-namespace demo.old
+/// anyone who still uses this version gets it, converted.
+namespace demo.v1alpha1
 
 @derive(std.Json, Eq, kube.Schema)
 pub struct Site {
@@ -23,19 +23,19 @@ impl kube.Resource for Site {
 }
 
 /// What `deploy/site-crd-versions.json` should hold: both versions.
-pub fn both_crd() -> str fails { kube.Error } {
+pub fn multi_version_crd() -> str fails { kube.Error } {
     kube.crd_with([kube.crd_version<demo.Site>(true), kube.crd_version<Site>(false)], [], .Some(kube.Converter { ns: "default", service: "site-operator" }))?
 }
 
 pub fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } {
     if to == "example.com/v1" {
-        return kube.converted<Site, demo.Site>(object) { a =>
-            demo.Site { metadata: a.metadata.clone(), spec: demo.SiteSpec { host: a.spec.domain.clone(), replicas: a.spec.replicas }, status: a.status.clone() }
+        return kube.converted<Site, demo.Site>(object) { old_site =>
+            demo.Site { metadata: old_site.metadata.clone(), spec: demo.SiteSpec { host: old_site.spec.domain.clone(), replicas: old_site.spec.replicas }, status: old_site.status.clone() }
         }?
     }
     if to == "example.com/v1alpha1" {
-        return kube.converted<demo.Site, Site>(object) { b =>
-            Site { metadata: b.metadata.clone(), spec: SiteSpec { domain: b.spec.host.clone(), replicas: b.spec.replicas }, status: b.status.clone() }
+        return kube.converted<demo.Site, Site>(object) { site =>
+            Site { metadata: site.metadata.clone(), spec: SiteSpec { domain: site.spec.host.clone(), replicas: site.spec.replicas }, status: site.status.clone() }
         }?
     }
     fail .Invalid { detail: "a Site has no version $to" }

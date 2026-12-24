@@ -1,0 +1,37 @@
+/// The admission and conversion webhooks for `Site`: what it must be, beyond what its schema can say.
+namespace demo.operator
+
+/// Named as kubebuilder does: what it does, then the group, version and kind.
+pub const MUTATE_PATH: str = "/mutate-example-com-v1-site"
+
+pub const VALIDATE_PATH: str = "/validate-example-com-v1-site"
+
+/// Changes a site's host to lowercase, and denies one that another site in the namespace has.
+pub layer SiteWebhooks: kube.runtime.Admission needs { kube.Server } {
+    fn handle(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse {
+        try {
+            if req.object.is_none() { return .Allowed }
+            let site: demo.Site = req.read<demo.Site>()?
+            if req.path == MUTATE_PATH {
+                site.spec.host = std.text.ascii_lower_str(site.spec.host)
+                return req.patched(site)?
+            }
+            validate_host_is_unique(site, req)?
+        } catch {
+            // Better to deny than to let through what we couldn't check.
+            err => .Denied("can't check this site: ${err.describe()}")
+        }
+    }
+    fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } { demo.v1alpha1.convert(object, to)? }
+}
+
+/// Two sites saved at the same moment can both pass, as with any check like this.
+priv fn validate_host_is_unique(site: demo.Site, req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse needs { kube.Server } fails { kube.Error } {
+    let sites: kube.Api<demo.Site> = kube.Api.namespaced(req.ns)
+    for other in sites.list_all(std.Default.default())?.items {
+        if other.metadata.name != req.name && other.spec.host == site.spec.host {
+            return .Denied("the site ${other.metadata.name} already answers to ${site.spec.host}")
+        }
+    }
+    .Allowed
+}

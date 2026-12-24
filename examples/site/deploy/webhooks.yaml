@@ -41,12 +41,12 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata: {name: site-operator}
 webhooks:
-  - name: lowercase.example.com
+  - name: mutate.site.example.com
     admissionReviewVersions: [v1]
     sideEffects: None
     timeoutSeconds: 5
     failurePolicy: Fail
-    clientConfig: {service: {namespace: default, name: site-operator, path: /lowercase}, caBundle: CA_BUNDLE}
+    clientConfig: {service: {namespace: default, name: site-operator, path: /mutate-example-com-v1-site}, caBundle: CA_BUNDLE}
     rules:
       - {apiGroups: [example.com], apiVersions: [v1], resources: [sites], operations: [CREATE, UPDATE]}
     # Its rights only cover this namespace.
@@ -56,12 +56,12 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata: {name: site-operator}
 webhooks:
-  - name: unique.example.com
+  - name: validate.site.example.com
     admissionReviewVersions: [v1]
     sideEffects: None
     timeoutSeconds: 5
     failurePolicy: Fail
-    clientConfig: {service: {namespace: default, name: site-operator, path: /unique}, caBundle: CA_BUNDLE}
+    clientConfig: {service: {namespace: default, name: site-operator, path: /validate-example-com-v1-site}, caBundle: CA_BUNDLE}
     rules:
       - {apiGroups: [example.com], apiVersions: [v1], resources: [sites], operations: [CREATE, UPDATE]}
     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: default}}

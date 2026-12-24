@@ -39,10 +39,10 @@ your `workspace.blood`, as [this repo's](workspace.blood) does, and run it again
 ### Api
 
 ```rust
-let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
-let one = maps.get("settings")?
-let all = maps.list_all(std.Default.default())?
-let saved = maps.apply(one, kube.ApplyOptions { field_manager: "my-tool" })?
+let config_maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("default")
+let settings = config_maps.get("settings")?
+let list = config_maps.list_all(std.Default.default())?
+let applied = config_maps.apply(settings, kube.ApplyOptions { field_manager: "my-tool" })?
 ```
 
 Your own types work too: derive `std.Json` and add two short `impl`s. Derive `kube.Schema` as well, and
@@ -52,8 +52,8 @@ Your own types work too: derive `std.Json` and add two short `impl`s. Derive `ku
 ### Controller
 
 ```rust
-let c: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
-kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
+let controller: kube.runtime.Controller<Site> = kube.runtime.Controller { api: sites, owns: [config_maps] }
+kube.runtime.run(controller) { req, cache => try reconcile(req, cache) }?
 ```
 
 See [`kube/runtime/`](kube/runtime/).
@@ -62,8 +62,8 @@ See [`kube/runtime/`](kube/runtime/).
 
 ```rust
 provide { std.sys.Host, http.DnsLookup, openssl.Sys } {
-    let c = kubeconfig.load(.None)?
-    provide { kubeconfig.Server(c) } {
+    let connection = kubeconfig.load(.None)?
+    provide { kubeconfig.Server(connection) } {
         // use kube.Api here
     }
 }

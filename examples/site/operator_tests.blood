@@ -2,89 +2,89 @@
 /// run is the same.
 namespace demo.operator
 
-priv struct Records { hosts: Set<str>, points: u64 }
+priv struct Records { hosts: Set<str>, upserts: u64 }
 
 priv shareable service DnsBook {
     fn hosts() -> Vec<str>;
-    fn points() -> u64;
+    fn upsert_count() -> u64;
 }
 
 /// Like the in-memory server, this keeps its state in a one-slot channel.
 priv layer Dns.Memory: Dns, DnsBook {
-    let state: std.sync.Channel<Records> = no_records()
+    let state: std.sync.Channel<Records> = new_records()
     defer end_records(move state)
-    fn point(host: str) fails { kube.Error } {
-        let r = held(state)
-        let _ = r.hosts.insert(host.clone())
-        r.points += 1
-        let _ = state.send(move r)
+    fn upsert_record(host: str) fails { kube.Error } {
+        let records = take_records(state)
+        let _ = records.hosts.insert(host.clone())
+        records.upserts += 1
+        let _ = state.send(move records)
     }
-    fn remove(host: str) fails { kube.Error } {
-        let r = held(state)
-        let _ = r.hosts.remove(host)
-        let _ = state.send(move r)
+    fn delete_record(host: str) fails { kube.Error } {
+        let records = take_records(state)
+        let _ = records.hosts.remove(host)
+        let _ = state.send(move records)
     }
     fn hosts() -> Vec<str> {
-        let r = held(state)
-        let all = r.hosts.items_view().to_vec()
-        let _ = state.send(move r)
+        let records = take_records(state)
+        let all = records.hosts.items_view().to_vec()
+        let _ = state.send(move records)
         all
     }
-    fn points() -> u64 {
-        let r = held(state)
-        let n = r.points
-        let _ = state.send(move r)
-        n
+    fn upsert_count() -> u64 {
+        let records = take_records(state)
+        let count = records.upserts
+        let _ = state.send(move records)
+        count
     }
 }
 
-priv fn no_records() -> std.sync.Channel<Records> {
+priv fn new_records() -> std.sync.Channel<Records> {
     let ch: std.sync.Channel<Records> = std.sync.Channel.new(1)
-    let _ = ch.send(Records { hosts: Set.new(), points: 0 })
+    let _ = ch.send(Records { hosts: Set.new(), upserts: 0 })
     ch
 }
 
 priv fn end_records(move ch: std.sync.Channel<Records>) { std.sync.Channel.release(move ch) }
 
-priv fn held(ch: std.sync.Channel<Records>) -> Records { ch.recv() ?? Records { hosts: Set.new(), points: 0 } }
+priv fn take_records(ch: std.sync.Channel<Records>) -> Records { ch.recv() ?? Records { hosts: Set.new(), upserts: 0 } }
 
 priv fn sites() -> kube.Api<demo.Site> { kube.Api.namespaced("default") }
 
-priv fn maps() -> kube.Api<kube.core.v1.ConfigMap> { kube.Api.namespaced("default") }
+priv fn config_maps() -> kube.Api<kube.core.v1.ConfigMap> { kube.Api.namespaced("default") }
 
 priv fn site(name: str, host: str) -> demo.Site {
     demo.Site { metadata: kube.ObjectMeta.named(name), spec: demo.SiteSpec { host: host.clone() } }
 }
 
 /// Stands in for Kubernetes' Deployment controller: a second later, the pods are up.
-priv fn pretend_pods() needs { kube.Server, std.tasks.Tasks } {
+priv fn fake_deployment_controller() needs { kube.Server, std.tasks.Tasks } {
     let api: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced("default")
     loop {
         try { std.tasks.sleep(std.time.seconds(1))? } catch { std.tasks.Cancelled { .. } => return }
         let all: Vec<kube.apps.v1.Deployment> = try { (api.list(std.Default.default())?).items.clone() } catch { _ => [] }
-        for d in all {
-            if d.is_ready() { continue }
-            let n = d.spec.replicas ?? 1
-            let status = "{\"status\":{\"observedGeneration\":${d.metadata.generation ?? 0},\"updatedReplicas\":$n,\"availableReplicas\":$n}}"
-            try { let _ = api.patch_status(d.metadata.name, .Merge(status))? } catch { _ => () }
+        for deployment in all {
+            if deployment.is_ready() { continue }
+            let replicas = deployment.spec.replicas ?? 1
+            let status = "{\"status\":{\"observedGeneration\":${deployment.metadata.generation ?? 0},\"updatedReplicas\":$replicas,\"availableReplicas\":$replicas}}"
+            try { let _ = api.patch_status(deployment.metadata.name, .Merge(status))? } catch { _ => () }
         }
     }
 }
 
-priv fn pause(seconds: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.seconds(seconds)) ?? () }
+priv fn sleep(seconds: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.seconds(seconds)) ?? () }
 
 /// What the cluster should look like when everything has settled.
-priv fn settled() -> bool needs { kube.Server } fails { kube.Error } {
+priv fn is_settled() -> bool needs { kube.Server } fails { kube.Error } {
     let all = sites().list_all(std.Default.default())?
-    for s in all.items {
-        let .Some(map) = maps().get_opt("${s.metadata.name}-config")? else { return false }
-        if (map.data.lookup("host") ?? "") != s.spec.host { return false }
-        let web: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced("default")
-        let .Some(d) = web.get_opt(s.metadata.name)? else { return false }
-        if !std.json.encode(d.spec.template).contains("\"value\":\"${s.spec.host}\"") || !d.is_ready() { return false }
-        if s.status != .Some(demo.SiteStatus { ready: true }) { return false }
+    for site in all.items {
+        let .Some(config_map) = config_maps().get_opt("${site.metadata.name}-config")? else { return false }
+        if (config_map.data.lookup("host") ?? "") != site.spec.host { return false }
+        let deployments: kube.Api<kube.apps.v1.Deployment> = kube.Api.namespaced("default")
+        let .Some(deployment) = deployments.get_opt(site.metadata.name)? else { return false }
+        if !std.json.encode(deployment.spec.template).contains("\"value\":\"${site.spec.host}\"") || !deployment.is_ready() { return false }
+        if site.status != .Some(demo.SiteStatus { ready: true }) { return false }
     }
-    maps().list_all(std.Default.default())?.items.len() == all.items.len()
+    config_maps().list_all(std.Default.default())?.items.len() == all.items.len()
 }
 
 test "the operator builds what is missing and repairs what is broken" {
@@ -92,19 +92,19 @@ test "the operator builds what is missing and repairs what is broken" {
         let _ = sites().create(site("old", "old.example"))?
         race {
             { run("default")? },
-            { pretend_pods() },
+            { fake_deployment_controller() },
             {
-                pause(5)
+                sleep(5)
                 let _ = sites().create(site("new", "new.example"))?
-                pause(5)
-                assert settled()?
+                sleep(5)
+                assert is_settled()?
                 // Someone deletes, then breaks, what the operator made.
-                maps().delete("old-config", std.Default.default())?
-                pause(4)
-                assert settled()?
-                let _ = maps().patch("old-config", .Merge("{\"data\":{\"host\":\"wrong\"}}"))?
-                pause(4)
-                assert settled()?
+                config_maps().delete("old-config", std.Default.default())?
+                sleep(4)
+                assert is_settled()?
+                let _ = config_maps().patch("old-config", .Merge("{\"data\":{\"host\":\"wrong\"}}"))?
+                sleep(4)
+                assert is_settled()?
             },
         }
     }
@@ -115,18 +115,18 @@ test "the operator follows changes, then rests, then cleans up" {
         let _ = sites().create(site("old", "old.example"))?
         race {
             { run("default")? },
-            { pretend_pods() },
+            { fake_deployment_controller() },
             {
-                pause(5)
+                sleep(5)
                 let _ = sites().patch("old", .Merge("{\"spec\":{\"host\":\"newer.example\"}}"))?
-                pause(5)
-                assert settled()?
+                sleep(5)
+                assert is_settled()?
                 // Once settled it leaves things alone.
-                let writes = DnsBook.points()
-                pause(20)
-                assert DnsBook.points() == writes
+                let writes = DnsBook.upsert_count()
+                sleep(20)
+                assert DnsBook.upsert_count() == writes
                 sites().delete("old", std.Default.default())?
-                pause(4)
+                sleep(4)
                 assert sites().get_opt("old")?.is_none()
                 assert !DnsBook.hosts().contains("newer.example")
             },
@@ -142,9 +142,9 @@ test "it recovers from anything the server throws at it" (seed: u64, mut t: std.
         for _ in 0..12 { story.push((t.pick(6), t.pick(4))) }
         race {
             { run("default")? },
-            { pretend_pods() },
+            { fake_deployment_controller() },
             {
-                pause(3)
+                sleep(3)
                 for i in 0..story.len() {
                     let step = story[i]
                     match step.0 {
@@ -153,15 +153,15 @@ test "it recovers from anything the server throws at it" (seed: u64, mut t: std.
                         2 => kube.Server.MemoryControl.fail_next(409, "Conflict"),
                         3 => kube.Server.MemoryControl.compact(),
                         4 => { let _ = sites().apply(site("s${step.1}", "h$i"), kube.ApplyOptions { field_manager: "user", force: true }) ?? site("x", "x") },
-                        _ => maps().delete("s${step.1}-config", std.Default.default()) ?? (),
+                        _ => config_maps().delete("s${step.1}-config", std.Default.default()) ?? (),
                     }
-                    pause(step.1.to_i64())
+                    sleep(step.1.to_i64())
                 }
                 // Every fault uses up one retry, and retries slow to 30 s, so a dozen in a row take a while.
                 let ok = false
                 for _ in 0..80 {
-                    pause(5)
-                    ok = settled() ?? false
+                    sleep(5)
+                    ok = is_settled() ?? false
                     if ok { break }
                 }
                 assert ok

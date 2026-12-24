@@ -71,9 +71,9 @@ pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K
 
 /// Shares one controller among several tasks, for a `reconcile` that spends its time waiting:
 ///
-///     let all = kube.runtime.Workers.open(c)?
-///     defer kube.runtime.Workers.close(move all)
-///     std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { i => try all.work(i) { req, cache => try reconcile(req, cache) } }?
+///     let workers = kube.runtime.Workers.open(controller)?
+///     defer kube.runtime.Workers.close(move workers)
+///     std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { worker => try workers.work(worker) { req, cache => try reconcile(req, cache) } }?
 ///
 /// Two workers never have the same object at once. If it changes while one has it, it comes up again.
 pub struct Workers<K> {
