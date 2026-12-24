@@ -47,15 +47,6 @@ test "a patch says what changed, and only that" {
     assert std.json.decode<std.json.Value>(after)? == std.json.decode<std.json.Value>("{\"u\":1,\"m\":{\"q\":2,\"r\":3}}")?
 }
 
-test "the page takes reviews and nothing else" {
-    provide { ShopRules, HookPages } {
-        let good = http.call_req(http.TestReq.post("/sites").body_text(asking("CREATE", shop("ok"), "null")))
-        assert good.is_ok() && good.body_text()?.contains("\"uid\":\"u-1\"")
-        assert !http.call_req(http.TestReq.post("/sites").body_text("hello")).is_ok()
-        assert !http.call_req(http.TestReq.get("/sites")).is_ok()
-    }
-}
-
 priv fn hook_key(tag: u8) -> [u8; 32] {
     let k: [u8; 32] = [0; 32]
     k[0] = tag
@@ -74,12 +65,15 @@ priv fn hook_pair(tag: u8) -> (str, str, str) fails { tls.CertWriteError } {
     (std.bytes.to_str(tls.cert_pem(leaf.view_of()).view_of()) ?? "", std.bytes.to_str(tls.cert_pem(ca.view_of()).view_of()) ?? "", std.bytes.to_str(tls.p256_pkcs8_pem(hook_key(tag + 1))?.view_of()) ?? "")
 }
 
-/// Asks over HTTPS, trusting only what's in `ca`: the code, or 0 if it can't connect.
-priv fn ask_over_tls(ca: str) -> u64 needs { kube.Network, std.sys.Random } {
-    provide { kube.RootsFrom(ca.clone()) } { provide { kube.Server.Live(kube.Config { base: "https://127.0.0.1:19443" }) } {
-        try { kube.Server.call(kube.Request { verb: .Create, path: "/sites", body: asking("CREATE", shop("ok"), "null") })?.code } catch { _ => 0 }
+/// Posts to `path` over HTTPS, on a connection of its own, trusting only what's in `ca`: the code, or 0 if
+/// it can't connect.
+priv fn post(port: u64, ca: str, path: str, body: str) -> u64 needs { kube.Network, std.sys.Random } {
+    provide { kube.RootsFrom(ca.clone()) } { provide { kube.Server.Live(kube.Config { base: "https://127.0.0.1:$port" }) } {
+        try { kube.Server.call(kube.Request { verb: .Create, path: path.clone(), body: body.clone() })?.code } catch { _ => 0 }
     } }
 }
+
+priv fn ask_over_tls(ca: str) -> u64 needs { kube.Network, std.sys.Random } { post(19_443, ca, "/sites", asking("CREATE", shop("ok"), "null")) }
 
 /// Tries for up to five seconds.
 priv fn answers(ca: str) -> bool needs { kube.Network, std.sys.Random } {
@@ -104,7 +98,7 @@ test "a renewed certificate is used without a restart" {
         let h = Hooks { port: 19_443, certificates: at.clone() }
         let end: Result<(), kube.Error> = .Ok(())
         scope {
-            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(h, 300) }
+            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(h, 300, 500) }
             story.push(answers("$at/ca1"))
             story.push(ask_over_tls("$at/ca2") == 200)
             // Half replaced, it carries on with what it has.
@@ -141,8 +135,8 @@ priv fn converting(to: str, names: Vec<str>) -> str {
 
 test "conversions come back in order, all or none" {
     let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":\"u-2\",\"result\":{\"status\":"
-    provide { Turner, HookPages } {
-        let ok = http.call_req(http.TestReq.post("/convert").body_text(converting("e/v2", ["a", "new", "b"]))).body_text()?
+    provide { Turner } {
+        let ok = answer_question("convert", converting("e/v2", ["a", "new", "b"])) ?? ""
         let one = "{\"apiVersion\":\"e/v2\",\"metadata\":{\"name\":"
         assert ok == "$start\"Success\"},\"convertedObjects\":[$one\"a\"}},$one\"new\"}},$one\"b\"}}]}}"
         assert convert_all(converting("e/v2", ["a", "bad"])) == .Some("$start\"Failure\",\"message\":\"invalid: can't\"}}}")
@@ -150,4 +144,118 @@ test "conversions come back in order, all or none" {
     }
     // One that doesn't convert says so.
     provide { ShopRules } { assert (convert_all(converting("e/v2", ["a"])) ?? "").contains("nothing here converts e/v1 to e/v2") }
+}
+
+/// Takes a second over anything sent to `/slow`.
+priv layer Dawdler: Admission needs { std.sys.Clock } {
+    fn decide(ask: Ask) -> Decision {
+        if ask.hook == "slow" { std.sys.Clock.sleep(std.time.seconds(1)) }
+        .Allow
+    }
+}
+
+test "a slow question doesn't hold up the others" {
+    let codes: Vec<u64> = []
+    let (all_ms, quick_ms): (u64, u64) = (0, 0)
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, Dawdler } {
+        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        defer std.r#test.TempDir.close(move dir) ?? ()
+        let at = dir.path().clone()
+        let pair = hook_pair(10)?
+        for f in [("tls.crt", pair.0), ("ca", pair.1), ("tls.key", pair.2)] { std.sys.write_text("$at/${f.0}", f.1)? }
+        let body = asking("CREATE", shop("ok"), "null")
+        scope {
+            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks(Hooks { port: 19_444, certificates: at.clone(), workers: 5 }) }
+            for _ in 0..50 { if post(19_444, "$at/ca", "/sites", body) == 200 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+            // What isn't a question gets an error, whichever way it's wrong.
+            codes.push(post(19_444, "$at/ca", "/sites", "hello"))
+            codes.push(post(19_444, "$at/ca", "/a/b", body))
+            let began = std.sys.Clock.now()
+            // Four slow ones and, half a second later, a quick one.
+            let got = std.tasks.all_n<(u64, u64), str>(5, 5) { i =>
+                if i == 4 { std.sys.Clock.sleep(std.time.millis(500)) }
+                let from = std.sys.Clock.now()
+                let code = post(19_444, "$at/ca", if i == 4 { "/quick" } else { "/slow" }, body)
+                .Ok((code, (std.sys.Clock.now() - from) / 1_000_000))
+            }
+            all_ms = (std.sys.Clock.now() - began) / 1_000_000
+            if got is .Ok(list) { for x in list { codes.push(x.0) }; quick_ms = list[4].1 }
+            std.tasks.Task.cancel(move serving)
+        }
+    }
+    assert codes == [400, 404, 200, 200, 200, 200, 200]
+    // One at a time would take four seconds.
+    assert all_ms < 2_500 && quick_ms < 450
+}
+
+/// Connects, says nothing until `after` is set, waits a while longer and only then asks: the code, or 0.
+priv fn ask_late(port: u16, ca: str, body: str, after: std.sync.Atomic<bool>) -> u64 needs { kube.Network, std.sys.Random, std.tasks.Tasks } {
+    provide { kube.RootsFrom(ca.clone()) } { provide { http.tls.Live } {
+        try {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            let opened = http.Tls.connect(std.os.into_raw(move fd).to_u64(), http.TlsConnectConfig { server_name: "127.0.0.1", alpn_h2: false })?
+            for _ in 0..500 { if after.load(.Acquire) { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            std.sys.Clock.sleep(std.time.millis(500))
+            let req = http.ClientRequest.post("https://127.0.0.1:$port/sites").with_json_body(body)
+            let s = http.HttpStream.open_tls(move opened.stream, req, http.StreamConfig { allow_private_ips: true })?
+            let code = s.status().to_u64()
+            http.HttpStream.close(move s)
+            code
+        } catch { _ => 0 }
+    } }
+}
+
+test "no question is lost while the certificate changes" {
+    let tally: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move tally)
+    let changes: u64 = 0
+    let (late, after): (u64, Vec<u64>) = (0, [])
+    provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, ShopRules } {
+        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        defer std.r#test.TempDir.close(move dir) ?? ()
+        let at = dir.path().clone()
+        let pairs = [hook_pair(10)?, hook_pair(20)?, hook_pair(30)?, hook_pair(40)?]
+        let everyone = ""
+        for i in 0..pairs.len() {
+            everyone.push(pairs[i].1)
+            std.sys.write_text("$at/ca$i", pairs[i].1)?
+        }
+        std.sys.write_text("$at/all", everyone)?
+        std.sys.write_text("$at/tls.crt", pairs[0].0)?
+        std.sys.write_text("$at/tls.key", pairs[0].2)?
+        let body = asking("CREATE", shop("ok"), "null")
+        let done = std.sync.Atomic.new<bool>(false)
+        let changed = std.sync.Atomic.new<bool>(false)
+        scope {
+            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(Hooks { port: 19_445, certificates: at.clone() }, 100, 1_000) }
+            for _ in 0..50 { if post(19_445, "$at/ca0", "/sites", body) == 200 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+            let asking_all = fork { std.tasks.par_for<u64>([0, 1, 2, 3, 4, 5]) { _ => while !done.load(.Acquire) { let _ = tally.send(post(19_445, "$at/all", "/sites", body)) } } }
+            let hesitant = fork { ask_late(19_445, "$at/all", body, changed) }
+            std.sys.Clock.sleep(std.time.millis(200))
+            for i in 1..pairs.len() {
+                std.sys.write_text("$at/tls.crt", pairs[i].0) ?? ()
+                std.sys.write_text("$at/tls.key", pairs[i].2) ?? ()
+                for _ in 0..60 {
+                    if post(19_445, "$at/ca$i", "/sites", body) == 200 { changes += 1; break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                changed.store(true, .Release)
+                // From now on nobody gets the old certificate, not even once the old server has stopped.
+                std.sys.Clock.sleep(std.time.millis(100))
+                for _ in 0..8 {
+                    after.push(post(19_445, "$at/ca$i", "/sites", body))
+                    std.sys.Clock.sleep(std.time.millis(200))
+                }
+            }
+            late = std.tasks.Task.join_ok(move hesitant)
+            done.store(true, .Release)
+            std.tasks.Task.join_ok(move asking_all)
+            std.tasks.Task.cancel(move serving)
+        }
+    }
+    let all: Vec<u64> = []
+    while tally.try_recv() is .Ok(code) { all.push(code) }
+    assert changes == 3 && all.len() > 50
+    assert all.filter({ c => c != 200 }).len() == 0
+    assert late == 200 && after.len() == 24 && after.filter({ c => c != 200 }).len() == 0
 }
