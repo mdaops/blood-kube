@@ -1,0 +1,58 @@
+/// Amounts, against the tables in Kubernetes' own `quantity_test.go`.
+namespace kube
+
+priv fn text_of(text: str) -> str { try { Quantity.parse(text)?.to_text() } catch { _ => "refused" } }
+
+test "amounts are written as Kubernetes writes them" {
+    let table = [
+        ("1024Mi", "1Gi"), ("307200Ki", "300Mi"), ("6Ki", "6Ki"), ("1025024Mi", "1001Gi"), ("1024Gi", "1Ti"), ("1025", "1025"), ("0.5Ki", "512"), ("0.5Mi", "512Ki"), ("1.5Gi", "1536Mi"),
+        ("5000m", "5"), ("0.5", "500m"), ("1000M", "1G"), ("0.001T", "1G"), ("1000u", "1m"), ("80m", "80m"), ("1.08", "1080m"), ("1080000000n", "1080m"),
+        ("1000E", "1e21"), ("5000E", "5e21"), ("1000000E", "1e24"), ("1234567M", "1234567M"), ("3k", "3k"), ("1E", "1E"), ("1Ei", "1Ei"),
+        (".001e12", "1e9"), ("0.001e0", "1e-3"), ("1000e-12", "1e-9"), ("80e-3", "80e-3"), ("300e6", "300e6"), ("3E3", "3e3"), ("1e+3", "1e3"),
+        ("0", "0"), ("00", "0"), ("0Gi", "0"), ("-0", "0"), ("+7", "7"), ("-1.5", "-1500m"), ("-2Ki", "-2Ki"), ("5.", "5"), (".5", "500m"),
+        // Smaller than a billionth is rounded away from zero.
+        ("0.1n", "1n"), ("1.1n", "2n"), ("-1.1n", "-2n"), ("0.0000000001", "1n"),
+    ]
+    let wrong: Vec<str> = []
+    for row in table { if text_of(row.0) != row.1 { wrong.push("${row.0}: ${text_of(row.0)}") } }
+    assert std.text.join(wrong, ", ") == ""
+}
+
+test "what isn't an amount is refused" {
+    for bad in ["", "-", ".", "1.1.1", "1 Gi", "1gi", "1K", "1KI", "Gi", "1e", "1e1.5", "1ee3", "0x10", "1é", "--1", "99999999999999999999", "16Ei", "1e2000"] { assert text_of(bad) == "refused" }
+}
+
+priv fn q(text: str) -> Quantity { Quantity.parse(text) ?? Quantity.zero() }
+
+test "amounts compare and add whatever they're written in" {
+    assert q("1Gi") == q("1073741824") && q("1") == q("1000m") && q("1G") < q("1Gi") && q("-1") < q("1n") && q("999m") < q("1")
+    // Too far apart to write in the same unit.
+    assert q("9E") > q("1n") && q("1n") < q("9E") && q("-9E") < q("1n") && q("1n") > q("-9E")
+    assert q("1500m").add(q("0.5"))?.to_text() == "2" && q("1Gi").add(q("512Mi"))?.to_text() == "1536Mi" && q("1").add(q("-1"))?.to_text() == "0"
+    // The first one's format is kept, unless it's zero.
+    assert q("1Ki").add(q("1024"))?.to_text() == "2Ki" && q("0").add(q("2Ki"))?.to_text() == "2Ki" && q("1k").add(q("1Ki"))?.to_text() == "2024"
+    assert q("250m").times(4)?.to_text() == "1" && q("1Gi").times(0)?.to_text() == "0"
+    assert try { let _ = q("9E").add(q("1n"))?; false } catch { e => e is .Invalid { .. } }
+    assert try { let _ = q("9E").times(1_000)?.add(q("1"))?; false } catch { e => e is .Invalid { .. } }
+}
+
+test "adding is the same in any order, and what's written reads back" (seed: u64, mut t: std.Tape) {
+    let suffixes: [str; 9] = ["n", "u", "m", "", "k", "M", "Ki", "Mi", "e2"]
+    let a = q("${t.pick(100_000)}${suffixes[t.pick(9)]}")
+    let b = q("${t.pick(100_000)}.${t.pick(1_000)}${suffixes[t.pick(9)]}")
+    let c = q("${t.pick(100)}${suffixes[t.pick(9)]}")
+    assert Quantity.parse(a.to_text())? == a && Quantity.parse(b.to_text())? == b
+    let ab = try { a.add(b)?.add(c)? } catch { _ => return }
+    let ba = try { c.add(b)?.add(a)? } catch { _ => return }
+    assert ab == ba && ab >= a && ab >= b && Quantity.parse(ab.to_text())? == ab
+}
+
+@derive(std.Json, Eq, kube.Schema)
+priv struct Room { limits: Map<str, Quantity> }
+
+test "an amount is text or a number in JSON" {
+    let r = std.json.decode<Room>("{\"limits\":{\"cpu\": 2, \"half\":0.5,\"memory\":\"1024Mi\"}}")?
+    assert std.json.encode(r) == "{\"limits\":{\"cpu\":\"2\",\"half\":\"500m\",\"memory\":\"1Gi\"}}"
+    for bad in ["{\"limits\":{\"cpu\":\"lots\"}}", "{\"limits\":{\"cpu\":true}}", "{\"limits\":{\"cpu\":null}}"] { assert try { let _ = std.json.decode<Room>(bad)?; false } catch { _ => true } }
+    assert Schema.schema<Room>().contains("\"x-kubernetes-int-or-string\":true")
+}

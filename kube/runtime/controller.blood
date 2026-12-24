@@ -32,6 +32,8 @@ pub enum Link {
     Owner,
     /// The `K` named `namespace/name` in this annotation.
     Annotation { name: str },
+    /// The `K` with the name in this label: in the same namespace, unless `K` is cluster-scoped.
+    Label { name: str },
     /// Every `K` there is.
     Everyone,
 }
@@ -215,6 +217,10 @@ priv fn linked(m: kube.ObjectMeta, link: Link, kind: kube.ResourceType) -> Optio
             let parts = key.split("/")
             let fits = parts.len() == 2 && !parts[1].is_empty() && parts[0].is_empty() == (kind.scope == .Cluster)
             if fits { .Some(key) } else { .None }
+        },
+        .Label { name } => {
+            let value = m.labels.lookup(name) ?? ""
+            if value.is_empty() { .None } else { .Some(key_of(if kind.scope == .Cluster { "" } else { m.ns }, value)) }
         },
         .Everyone => .None,
     }

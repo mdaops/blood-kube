@@ -19,7 +19,7 @@ kubectl get crd certificates.cert-manager.io -o yaml > certificates.yaml
 
 - `podIP` becomes `pod_ip`, and a name that is a Blood keyword gets an underscore: `type_`.
 - Optional fields are `Option`, except that an absent list or map is an empty one.
-- A quantity such as `500m` and a time are text. Fields that can hold anything, or that contain themselves, are
+- A quantity such as `500m` and a time are text. `kube.Quantity.parse` reads the first. Fields that can hold anything, or that contain themselves, are
   `kube.Json`.
 
 ## Limits

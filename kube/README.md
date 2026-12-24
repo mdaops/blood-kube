@@ -24,6 +24,7 @@ let applied = config_maps.apply(settings, kube.ApplyOptions { field_manager: "my
 | `kubectl rollout restart` | `restart` |
 | `EvictV1` | `evict` |
 | `GetLogs` | `logs`, `log_stream` |
+| `resource.Quantity` | `Quantity`: `parse`, `add`, `times`, and comparing |
 | dynamic client | `Api.dynamic` |
 | fake clientset | `kube.Server.Memory` |
 
