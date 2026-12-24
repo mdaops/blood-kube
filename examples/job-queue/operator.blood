@@ -7,7 +7,8 @@
 /// - What counts is the list of reservations in the queue's status, not which Jobs seem to be running.
 /// - A Job starts only after its reservation is saved, and saving fails if the queue has changed since
 ///   it was read.
-/// - A Job loses its reservation only once it's certain that it has finished or gone.
+/// - A Job loses its reservation only once it's certain that it has finished or gone, or that it has
+///   stopped and no request to start it can still arrive.
 namespace job_queue
 
 pub bundle Uses = { kube.Server, kube.runtime.Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
@@ -33,7 +34,7 @@ priv fn build_controller() -> kube.runtime.Controller<ClusterQueue> {
 }
 
 pub fn reconcile(req: kube.runtime.Request<ClusterQueue>, cache: kube.runtime.Cache) -> kube.runtime.Action
-    needs { kube.Server, std.Log } fails { kube.Error } {
+    needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
     // Its Jobs stay as they are. The ones that wait will wait until there's a queue with that name again.
     let .Some(queue) = req.object else { return .Done }
     let workloads: Vec<Workload> = []
@@ -54,11 +55,18 @@ pub fn reconcile(req: kube.runtime.Request<ClusterQueue>, cache: kube.runtime.Ca
     let first_error: Option<kube.Error> = .None
     for workload in workloads {
         if workload.finished { continue }
-        let admitted = reservations.find_index({ reservation => reservation.uid == workload.uid }).is_some()
-        if admitted != workload.suspended { continue }
-        // One that runs without a reservation was started by someone else, or has finished since we last saw it.
-        if !admitted && !still_runs(workload)? { continue }
-        let result: Result<(), kube.Error> = try set_suspended(workload, !admitted)
+        let reservation = if reservations.find_index({ reservation => reservation.uid == workload.uid }) is .Some(i) { Option<Reservation>.Some(reservations[i].clone()) } else { Option<Reservation>.None }
+        let result: Result<(), kube.Error> = try {
+            if reservation is .Some(found) && found.evicted {
+                // Even one that hasn't started yet, because a request to start it may be on its way.
+                if !workload.suspended || workload.evictions <= found.evictions { evict(queue.metadata.name, workload)? }
+            } else if reservation.is_some() {
+                if workload.suspended { set_suspended(workload, false)? }
+            } else if !workload.suspended && still_runs(workload)? {
+                // Someone else started it. If it doesn't run any more, it has finished since we last saw it.
+                set_suspended(workload, true)?
+            }
+        }
         if result is .Err(err) { if first_error.is_none() { first_error = .Some(err.clone()) } }
     }
     if first_error is .Some(err) { fail err.clone() }
@@ -81,7 +89,7 @@ priv fn list_missing(queue_name: str, reservations: Vec<Reservation>, workloads:
 
 priv fn build_status(reservations: Vec<Reservation>, workloads: Vec<Workload>) -> ClusterQueueStatus {
     let unfinished = workloads.filter({ workload => !workload.finished }).len()
-    let admitted = reservations.len()
+    let admitted = reservations.filter({ reservation => !reservation.evicted }).len()
     ClusterQueueStatus { reservations: reservations.clone(), admitted_workloads: admitted.to_i64(), pending_workloads: (unfinished - admitted).to_i64() }
 }
 
@@ -91,13 +99,28 @@ priv fn still_runs(workload: Workload) -> bool needs { kube.Server } fails { kub
     job.metadata.uid == workload.uid && !is_suspended(job) && !is_finished(job)
 }
 
-/// Starts or pauses a Job. The UID makes sure that it's still the same one.
+/// Starts or pauses a Job.
 priv fn set_suspended(workload: Workload, suspend: bool) needs { kube.Server, std.Log } fails { kube.Error } {
+    if patch_job(workload, "", suspend)? { std.Log.info("${if suspend { "suspended" } else { "started" }} Job ${workload.ns}/${workload.name}") }
+}
+
+/// Stops a Job to make room for one that's more important, and counts that.
+priv fn evict(queue_name: str, workload: Workload) needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    if !patch_job(workload, ",\"annotations\":{\"$EVICTIONS_ANNOTATION\":\"${workload.evictions + 1}\"}", true)? { return }
+    std.Log.info("preempted Job ${workload.ns}/${workload.name}")
+    let about = kube.ObjectMeta.named(workload.name)
+    about.ns = workload.ns.clone()
+    about.uid = workload.uid.clone()
+    kube.runtime.publish_event(kube.Resource.resource_type<kube.batch.v1.Job>(), about, "job-queue", false, "Preempted", "Preempted in ClusterQueue $queue_name to make room for a Job with a higher priority")
+}
+
+/// Whether that worked. The version makes sure that the Job is still as we saw it, so a request that arrives
+/// late can't start one that has been evicted since.
+priv fn patch_job(workload: Workload, more_metadata: str, suspend: bool) -> bool needs { kube.Server } fails { kube.Error } {
     let jobs: kube.Api<kube.batch.v1.Job> = kube.Api.namespaced(workload.ns)
-    let patch = "{\"metadata\":{\"uid\":${std.json.encode(workload.uid)}},\"spec\":{\"suspend\":$suspend}}"
-    try { let _ = jobs.patch(workload.name, .Merge(patch))? } catch {
-        // It has gone, or another has taken its name. We'll hear about that.
-        err => if err.is_not_found() || err.is_conflict() { return } else { fail err }
+    let patch = "{\"metadata\":{\"uid\":${std.json.encode(workload.uid)},\"resourceVersion\":${std.json.encode(workload.resource_version)}$more_metadata},\"spec\":{\"suspend\":$suspend}}"
+    try { let _ = jobs.patch(workload.name, .Merge(patch))?; true } catch {
+        // It has changed, or gone, or another has taken its name. We'll hear about that.
+        err => if err.is_not_found() || err.is_conflict() { false } else { fail err }
     }
-    std.Log.info("${if suspend { "suspended" } else { "started" }} Job ${workload.ns}/${workload.name}")
 }

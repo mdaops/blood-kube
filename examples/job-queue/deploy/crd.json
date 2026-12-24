@@ -87,6 +87,21 @@
                     ],
                     "description": "What happens to the Jobs behind one that doesn't fit.",
                     "default": "BestEffortFIFO"
+                  },
+                  "preemption": {
+                    "type": "object",
+                    "properties": {
+                      "withinClusterQueue": {
+                        "type": "string",
+                        "enum": [
+                          "Never",
+                          "LowerPriority"
+                        ],
+                        "description": "Which Jobs of this queue may be stopped for one that doesn't fit.",
+                        "default": "Never"
+                      }
+                    },
+                    "description": "When a running Job is stopped to make room for another."
                   }
                 }
               },
@@ -97,7 +112,7 @@
                     "type": "array",
                     "items": {
                       "type": "object",
-                      "description": "Room that's kept for one Job until it finishes.",
+                      "description": "Room that's kept for one Job until it finishes, or has stopped to make room for another.",
                       "required": [
                         "namespace",
                         "name",
@@ -129,6 +144,17 @@
                             "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
                             "x-kubernetes-int-or-string": true
                           }
+                        },
+                        "evictions": {
+                          "type": "integer",
+                          "format": "int64",
+                          "description": "How many times the Job had been evicted when it got this.",
+                          "default": 0
+                        },
+                        "evicted": {
+                          "type": "boolean",
+                          "description": "The Job has to stop. The room is still taken until it has.",
+                          "default": false
                         }
                       }
                     },

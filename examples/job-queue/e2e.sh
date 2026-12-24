@@ -86,22 +86,33 @@ case $(job huge 1 1 | k apply -f - 2>&1) in *"will never start"*) echo "ok    a 
 if k label job b queue.example.com/queue-name=other --overwrite >/dev/null 2>&1; then fail "a running Job changed its queue"; fi
 echo "ok    a running Job can't change its queue"
 
+# b and c run, and are as important as each other. c is the newer one.
+kubectl patch clusterqueue small --type=merge -p '{"spec":{"preemption":{"withinClusterQueue":"LowerPriority"}}}' >/dev/null
+k delete job large huge >/dev/null
+job important 100m 8 9 | k apply -f - >/dev/null
+eventually "a more important one takes the place of another" "b important" running
+eventually "whose pods have gone" "" k get pods -l batch.kubernetes.io/job-name=c -o name
+eventually "and which says why" Preempted k get events --field-selector involvedObject.name=c,reason=Preempted -o 'jsonpath={.items[*].reason}'
+eventually "it runs again afterwards" "b c" running
+if k annotate job b queue.example.com/evictions=5 --overwrite >/dev/null 2>&1; then fail "someone else changed the count of evictions"; fi
+echo "ok    nobody else can change the count of evictions"
+
 # Both copies are killed without warning while Jobs come and go.
 kubectl patch clusterqueue small --type=merge -p '{"spec":{"nominalQuota":{"cpu":"300m"}}}' >/dev/null
-k delete job b c large huge >/dev/null
+k delete job b c >/dev/null
 i=0
-while [ $i -lt 12 ]; do i=$((i + 1)); job "n$i" 100m 4; done | k apply -f - >/dev/null
+while [ $i -lt 12 ]; do i=$((i + 1)); job "n$i" 100m 4 $((i / 5)); done | k apply -f - >/dev/null
 over=0
 i=0
 while [ $i -lt 150 ]; do
     i=$((i + 1))
     [ $i != 15 ] || kubectl -n job-queue delete pods -l app=job-queue --grace-period=0 --force >/dev/null 2>&1
     [ "$(running | wc -w)" -le 3 ] || over=$((over + 1))
-    [ "$(k get jobs -o go-template='{{range .items}}{{if .status.completionTime}}x{{end}}{{end}}')" != xxxxxxxxxxxxx ] || break
+    [ "$(k get jobs -o go-template='{{range .items}}{{if .status.completionTime}}x{{end}}{{end}}')" != xxxxxxxxxxxxxx ] || break
     sleep 0.3
 done
 [ $over = 0 ] || fail "more than three ran at once, $over times"
-eventually "12 more finish, though the operator was killed" 13 sh -c "kubectl -n $ns get jobs -o go-template='{{range .items}}{{if .status.completionTime}}x{{\"\\n\"}}{{end}}{{end}}' | wc -l"
+eventually "12 more finish, though the operator was killed" 14 sh -c "kubectl -n $ns get jobs -o go-template='{{range .items}}{{if .status.completionTime}}x{{\"\\n\"}}{{end}}{{end}}' | wc -l"
 echo "ok    and never more than three at once"
 if kubectl -n job-queue logs -l app=job-queue --tail=-1 | grep -i forbidden; then fail "it lacks a permission"; fi
 echo "All good."

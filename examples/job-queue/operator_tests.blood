@@ -72,6 +72,80 @@ test "Jobs start as room comes free" {
     }
 }
 
+/// Says how many pods it has, as Kubernetes would.
+priv fn set_active(name: str, pods: u64) needs { kube.Server } fails { kube.Error } {
+    let _ = jobs().patch_status(name, .Merge("{\"status\":{\"active\":$pods}}"))?
+}
+
+test "a more important Job stops another, and starts once it has gone" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
+        let first = queue("q", "cpu=2")
+        first.spec.preemption.within_cluster_queue = .LowerPriority
+        let _ = queues().create(first)?
+        for name in ["a", "b"] { let _ = jobs().create(job(name, "q", "1", 0))? }
+        race {
+            { run()? },
+            {
+                sleep(3_000)
+                assert running()? == "a b"
+                for name in ["a", "b"] { set_active(name, 1)? }
+                let _ = jobs().create(job("urgent", "q", "1", 9))?
+                sleep(3_000)
+                // It's suspended, but its pod is still there. b is the newer one.
+                assert running()? == "a" && evictions_of(jobs().get("b")?) == 1
+                let status = queues().get("q")?.status ?? ClusterQueueStatus {}
+                assert marked(status.reservations) == "a b!" && status.admitted_workloads == 1 && status.pending_workloads == 2
+                set_active("b", 0)?
+                sleep(3_000)
+                assert running()? == "a urgent"
+                let events: kube.Api<kube.core.v1.Event> = kube.Api.namespaced("d")
+                let all_events = events.list_all(std.Default.default())?.items
+                assert all_events.len() == 1 && all_events[0].reason == .Some("Preempted") && all_events[0].involved_object.name == .Some("b")
+                // It gets its turn again afterwards.
+                finish("urgent")?
+                sleep(3_000)
+                assert running()? == "a b" && evictions_of(jobs().get("b")?) == 1
+            },
+        }
+    }
+}
+
+test "a request to start that arrives after an eviction is refused" {
+    provide { kube.Server.Memory, std.sys.Clock.Fixed, std.Log.Null } {
+        let _ = jobs().create(job("a", "q", "1", 0))?
+        let seen = workload_of(jobs().get("a")?)
+        evict("q", seen)?
+        set_suspended(seen, false)?
+        assert running()? == "" && evictions_of(jobs().get("a")?) == 1
+        set_suspended(workload_of(jobs().get("a")?), false)?
+        assert running()? == "a"
+    }
+}
+
+/// Has one look, with everything up to date.
+priv fn look(name: str) needs { kube.Server, std.sys.Clock, std.Log } fails { kube.Error } {
+    let cache = kube.runtime.Cache.load(build_controller())?
+    defer kube.runtime.Cache.close(move cache)
+    let _ = reconcile(kube.runtime.Request { ns: "", name: name.clone(), object: queues().get_opt(name)? }, cache)?
+}
+
+test "a Job that's evicted before it started makes room too" {
+    provide { kube.Server.Memory, std.sys.Clock.Fixed, std.Log.Null } {
+        let first = queue("q", "cpu=1")
+        first.spec.preemption.within_cluster_queue = .LowerPriority
+        let saved = queues().create(first)?
+        let low = workload_of(jobs().create(job("low", "q", "1", 0))?)
+        // It crashed after saving this, so the Job is still suspended.
+        saved.status = .Some(ClusterQueueStatus { reservations: reserve(saved.spec, [], [low]) })
+        let _ = queues().replace_status(saved)?
+        let _ = jobs().create(job("urgent", "q", "1", 9))?
+        look("q")?
+        assert running()? == "" && evictions_of(jobs().get("low")?) == 1
+        look("q")?
+        assert running()? == "urgent"
+    }
+}
+
 test "with an old view it saves nothing and starts nothing" {
     provide { kube.Server.Memory, std.sys.Clock.Fixed, std.Log.Null } {
         let _ = queues().create(queue("q", "cpu=1"))?
@@ -110,7 +184,8 @@ priv fn check_always(problems: std.sync.Channel<str>) needs { kube.Server, std.t
                 for reservation in reservations { used = used.add(reservation.requests.lookup("cpu") ?? kube.Quantity.zero())? }
                 if used > (queue.spec.nominal_quota.lookup("cpu") ?? kube.Quantity.zero()) { let _ = problems.send("${queue.metadata.name} has reserved ${used.to_text()}") }
                 for job in all_jobs {
-                    if job.metadata.labels.lookup(QUEUE_NAME_LABEL) != .Some(queue.metadata.name.clone()) || is_suspended(job) || is_finished(job) { continue }
+                    let runs = !is_suspended(job) || is_active(job)
+                    if job.metadata.labels.lookup(QUEUE_NAME_LABEL) != .Some(queue.metadata.name.clone()) || !runs || is_finished(job) { continue }
                     if reservations.find_index({ reservation => reservation.uid == job.metadata.uid }).is_none() { let _ = problems.send("${job.metadata.name} runs without a reservation") }
                 }
             }
@@ -118,13 +193,16 @@ priv fn check_always(problems: std.sync.Channel<str>) needs { kube.Server, std.t
     }
 }
 
-/// Stands in for Kubernetes' Job controller: whatever has been running for a while completes.
+/// Stands in for Kubernetes' Job controller: whatever has been running for a while completes, and the pods of
+/// a suspended Job take a moment to go.
 priv fn fake_job_controller() needs { kube.Server, std.tasks.Tasks } {
     let seen: Map<str, u64> = Map.new()
     loop {
-        try { std.tasks.sleep(std.time.millis(700))? } catch { std.tasks.Cancelled { .. } => return }
+        try { std.tasks.sleep(std.time.millis(400))? } catch { std.tasks.Cancelled { .. } => return }
         for job in try { jobs().list_all(std.Default.default())?.items } catch { _ => [] } {
+            if is_suspended(job) && is_active(job) { set_active(job.metadata.name, 0) ?? () }
             if is_suspended(job) || is_finished(job) { continue }
+            if !is_active(job) { set_active(job.metadata.name, 1) ?? () }
             let times = (seen.lookup(job.metadata.uid) ?? 0) + 1
             seen.insert(job.metadata.uid.clone(), times)
             if times >= 2 { finish(job.metadata.name) ?? () }
@@ -141,7 +219,9 @@ test "never too many, with two operators and a server that misbehaves" (seed: u6
     let problems: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move problems)
     provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
-        let _ = queues().create(queue("q", "cpu=3"))?
+        let first = queue("q", "cpu=3")
+        if t.pick(2) == 1 { first.spec.preemption.within_cluster_queue = .LowerPriority }
+        let _ = queues().create(first)?
         // Draw the whole story first, because the tape can't be used from another task.
         let story: Vec<(u64, u64, u64, i64)> = []
         for _ in 0..7 { story.push((t.pick(8), t.pick(4), t.pick(3) + 1, t.pick(700).to_i64())) }
@@ -165,7 +245,7 @@ test "never too many, with two operators and a server that misbehaves" (seed: u6
                     sleep(step.3)
                 }
                 let done = false
-                for _ in 0..40 { sleep(1_000); done = all_finished() ?? false; if done { break } }
+                for _ in 0..80 { sleep(300); done = all_finished() ?? false; if done { break } }
                 assert done
             },
         }
@@ -184,7 +264,10 @@ priv fn review(path: str, old: Option<kube.batch.v1.Job>, new: kube.batch.v1.Job
         match kube.runtime.Admission.handle(req) {
             .Allowed => "allowed",
             .Denied { message } => "denied: $message",
-            .Patched { object } => "suspended: ${is_suspended(object.read<kube.batch.v1.Job>() ?? new)}",
+            .Patched { object } => {
+                let patched = object.read<kube.batch.v1.Job>() ?? new
+                "suspended: ${is_suspended(patched)}, evictions: ${evictions_of(patched)}"
+            },
             .WithWarnings { warnings, .. } => "warned: ${warnings[0]}",
         }
     }
@@ -196,7 +279,10 @@ test "the webhooks suspend new Jobs, and say what's wrong" {
         let waiting = job("a", "q", "1", 0)
         let started = waiting.clone()
         started.spec.suspend = .None
-        assert review(MUTATE_PATH, .None, started) == "suspended: true" && review(MUTATE_PATH, .Some(waiting.clone()), started) == "allowed"
+        assert review(MUTATE_PATH, .None, started) == "suspended: true, evictions: 0" && review(MUTATE_PATH, .Some(waiting.clone()), started) == "allowed"
+        let copied = started.clone()
+        copied.metadata.annotations.insert(EVICTIONS_ANNOTATION.clone(), "3")
+        assert review(MUTATE_PATH, .None, copied) == "suspended: true, evictions: 0"
         let free = started.clone()
         free.metadata.labels = Map.new()
         assert review(MUTATE_PATH, .None, free) == "allowed" && review(VALIDATE_PATH, .None, free) == "allowed"
@@ -206,6 +292,12 @@ test "the webhooks suspend new Jobs, and say what's wrong" {
         let odd = waiting.clone()
         odd.metadata.labels.insert(PRIORITY_LABEL.clone(), "high")
         assert review(VALIDATE_PATH, .None, odd).starts_with("denied: the label")
+        // Nobody else may touch the count of evictions.
+        let evicted = waiting.clone()
+        evicted.metadata.annotations.insert(EVICTIONS_ANNOTATION.clone(), "1")
+        assert review(VALIDATE_PATH, .Some(waiting.clone()), evicted) == "allowed" && review(VALIDATE_PATH, .Some(evicted.clone()), waiting).starts_with("denied: the annotation")
+        evicted.metadata.annotations.insert(EVICTIONS_ANNOTATION.clone(), "7")
+        assert review(VALIDATE_PATH, .Some(waiting.clone()), evicted).starts_with("denied: the annotation")
         // It may change queues while it waits, but not while it runs.
         assert review(VALIDATE_PATH, .Some(waiting.clone()), job("a", "none", "1", 0)).starts_with("warned")
         assert review(VALIDATE_PATH, .Some(started.clone()), job("a", "none", "1", 0)).starts_with("denied: a Job can't change its queue")

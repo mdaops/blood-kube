@@ -11,7 +11,7 @@ priv fn amounts(text: str) -> Map<str, kube.Quantity> {
 }
 
 priv fn workload(name: str, priority: u64, created: str, requests: str) -> Workload {
-    Workload { ns: "d", name: name.clone(), uid: "uid-$name", priority, created: created.clone(), requests: .Some(amounts(requests)), suspended: true, finished: false }
+    Workload { ns: "d", name: name.clone(), uid: "uid-$name", priority, created: created.clone(), requests: .Some(amounts(requests)), suspended: true, active: false, evictions: 0, finished: false, resource_version: "1" }
 }
 
 priv fn queue_spec(quota: str, strategy: QueueingStrategy) -> ClusterQueueSpec { ClusterQueueSpec { nominal_quota: amounts(quota), queueing_strategy: strategy } }
@@ -50,6 +50,84 @@ test "a reservation lasts until its Job finishes or goes" {
     assert names(after) == "urgent"
 }
 
+priv fn preempting(quota: str, strategy: QueueingStrategy) -> ClusterQueueSpec {
+    let spec = queue_spec(quota, strategy)
+    spec.preemption.within_cluster_queue = .LowerPriority
+    spec
+}
+
+/// The names of those that may run, and with a ! those that have to stop.
+priv fn marked(reservations: Vec<Reservation>) -> str {
+    let out: Vec<str> = []
+    for reservation in reservations { out.push(if reservation.evicted { "${reservation.name}!" } else { reservation.name.clone() }) }
+    std.text.join(out, " ")
+}
+
+priv fn with_urgent(spec: ClusterQueueSpec, reservations: Vec<Reservation>, running: Vec<Workload>, priority: u64, requests: str) -> str {
+    let all = running.clone()
+    all.push(workload("urgent", priority, "9", requests))
+    marked(reserve(spec, reservations, all))
+}
+
+test "the least important make room, and no more of them than it takes" {
+    let running: Vec<Workload> = [workload("old", 1, "1", "cpu=1"), workload("new", 1, "2", "cpu=1"), workload("low", 0, "0", "cpu=1"), workload("equal", 5, "0", "cpu=1")]
+    let spec = preempting("cpu=4", .BestEffortFIFO)
+    let first = reserve(spec, [], running)
+    assert with_urgent(spec, first, running, 5, "cpu=1") == "equal old new low!"
+    assert with_urgent(spec, first, running, 5, "cpu=2") == "equal old new! low!"
+    assert with_urgent(spec, first, running, 5, "cpu=3") == "equal old! new! low!"
+    // It can't have all it wants, so nobody is stopped for nothing.
+    assert with_urgent(spec, first, running, 5, "cpu=4") == "equal old new low" && with_urgent(spec, first, running, 0, "cpu=1") == "equal old new low"
+    assert with_urgent(spec, first, running, 9, "gpu=1") == "equal old new low"
+    // A small one is spared if a larger one that has to go anyway makes enough room.
+    let uneven: Vec<Workload> = [workload("small", 0, "2", "cpu=1"), workload("large", 1, "1", "cpu=3")]
+    let held = reserve(spec, [], uneven)
+    uneven.push(workload("urgent", 5, "9", "cpu=3"))
+    assert marked(reserve(spec, held, uneven)) == "large! small"
+}
+
+test "room is held until the evicted one has really stopped" {
+    let spec = preempting("cpu=2", .BestEffortFIFO)
+    let all: Vec<Workload> = [workload("low", 0, "1", "cpu=2")]
+    let reservations = reserve(spec, [], all)
+    all[0].suspended = false
+    all[0].active = true
+    all.push(workload("urgent", 5, "2", "cpu=1"))
+    all.push(workload("other", 5, "3", "cpu=1"))
+    all.push(workload("late", 0, "4", "cpu=1"))
+    reservations = reserve(spec, reservations, all)
+    assert marked(reservations) == "low!" && reserve(spec, reservations, all) == reservations
+    // Suspended, but something might still start it, or its pods are still there.
+    all[0].suspended = true
+    assert marked(reserve(spec, reservations, all)) == "low!"
+    all[0].evictions = 1
+    assert marked(reserve(spec, reservations, all)) == "low!"
+    all[0].active = false
+    assert marked(reserve(spec, reservations, all)) == "urgent other"
+    // Some room comes free, but it's for the urgent ones and not for those behind them.
+    let wide = preempting("cpu=3", .BestEffortFIFO)
+    let split: Vec<Workload> = [workload("a", 0, "1", "cpu=1"), workload("b", 0, "2", "cpu=1"), workload("c", 0, "3", "cpu=1")]
+    let running = reserve(wide, [], split)
+    split.push(workload("large", 5, "4", "cpu=2"))
+    split.push(workload("small", 0, "5", "cpu=1"))
+    let evicted = reserve(wide, running, split)
+    assert marked(evicted) == "a b! c!"
+    split[1].finished = true
+    assert marked(reserve(wide, evicted, split)) == "a c!"
+}
+
+test "a reservation made from an old view of its Job is put right" {
+    let spec = preempting("cpu=1", .StrictFIFO)
+    let all: Vec<Workload> = [workload("a", 0, "1", "cpu=1")]
+    let old = reserve(spec, [], all)
+    all[0].evictions = 2
+    let new = reserve(spec, old, all)
+    assert new[0].evictions == 2
+    // And not the other way round.
+    all[0].evictions = 1
+    assert reserve(spec, new, all) == new
+}
+
 test "a Job requests what its pods can use at once" {
     let of = "{\"metadata\":{\"name\":\"j\",\"labels\":{\"$PRIORITY_LABEL\":\"7\"}},\"spec\":{\"parallelism\":3,\"completions\":2,\"template\":{\"spec\":{\"restartPolicy\":\"Never\",\"initContainers\":[{\"name\":\"i\",\"resources\":{\"requests\":{\"cpu\":\"2\",\"memory\":\"1Mi\"}}},{\"name\":\"side\",\"restartPolicy\":\"Always\",\"resources\":{\"requests\":{\"cpu\":\"100m\"}}},{\"name\":\"i2\",\"resources\":{\"requests\":{\"cpu\":\"2\"}}}],\"containers\":[{\"name\":\"a\",\"resources\":{\"requests\":{\"cpu\":\"500m\"},\"limits\":{\"cpu\":\"4\",\"memory\":\"64Mi\"}}},{\"name\":\"b\",\"resources\":{\"requests\":{\"memory\":\"64Mi\"}}}]}}}}"
     let workload = workload_of(std.json.decode<kube.batch.v1.Job>(of)?)
@@ -58,6 +136,9 @@ test "a Job requests what its pods can use at once" {
     assert workload.requests == .Some(amounts("cpu=4200m memory=256Mi")) && workload.priority == 7 && !workload.suspended && !workload.finished
     let unreadable = workload_of(std.json.decode<kube.batch.v1.Job>(of.replace("100m", "lots"))?)
     assert unreadable.requests.is_none()
+    assert workload.evictions == 0 && !workload.active
+    let stopping = workload_of(std.json.decode<kube.batch.v1.Job>("{\"metadata\":{\"name\":\"j\",\"annotations\":{\"$EVICTIONS_ANNOTATION\":\"3\"}},\"spec\":{\"template\":{}},\"status\":{\"active\":0,\"terminating\":1}}")?)
+    assert stopping.evictions == 3 && stopping.active
     unreadable.finished = false
     assert reserve(queue_spec("cpu=100 memory=1Ti", .BestEffortFIFO), [], [unreadable]).is_empty()
 }

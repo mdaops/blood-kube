@@ -2,79 +2,98 @@
 /// `reconcile` can reach is checked, not a sample of them.
 ///
 /// Jobs come, run, finish and are deleted at any moment, with either three of them and one operator, or two
-/// of them and two operators that both think they lead. They share one queue. Each operator's view of the queue and its view of the Jobs can be out of date, separately and
-/// for any time. Requests and replies can be slow or lost, an operator can crash at any point, and what it
-/// sent can still arrive afterwards. Which Jobs get a reservation is decided by the real `reserve`.
+/// of them and two operators that both think they lead. They share one queue, which may or may not stop Jobs
+/// for more important ones. Each operator's view of the queue and its view of the Jobs can be out of date,
+/// separately and for any time. Requests and replies can be slow or lost, an operator can crash at any point,
+/// and what it sent can still arrive afterwards. Which Jobs get a reservation is decided by the real `reserve`.
 ///
 /// What it takes for granted:
 ///
-/// - The API server saves a queue only if the version is the one that was read, and a Job read directly
+/// - The API server saves a queue or a Job only if the version is the one that was read, and a Job read directly
 ///   from it is up to date.
 /// - Each view is something that was true once, and never goes back in time.
-/// - Nobody else starts a Job by hand, or changes the quota. If they do, more can run for a moment.
+/// - Nobody else starts a Job by hand, changes its count of evictions, or changes the quota. If they do, more
+///   can run for a moment.
+/// - Each Job is evicted twice at most.
 namespace job_queue
 
 @derive(Eq, Ord, Hash, Copy)
-priv enum JobState { Absent, Waiting, Running, Finished, Deleted }
+priv enum JobState {
+    Absent, Waiting, Running,
+    /// Suspended, but its pods are still there.
+    Stopping,
+    Finished, Deleted,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct JobNow { state: JobState, evictions: u8 }
+
+/// What the queue's status says about one Job.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Room { None, Reserved { evictions: u8 }, Evicted { evictions: u8 } }
 
 @derive(Eq, Ord, Hash, Copy)
 priv enum Stage {
     Idle,
     /// Has worked out new reservations, and sent them.
     Saving,
-    /// They were saved, and it's about to start Jobs.
+    /// They were saved, and it's about to start and stop Jobs.
     Saved,
 }
 
-/// Sets of Jobs and reservations are bits, one for each Job.
 @derive(Eq, Ord, Hash, Copy)
 priv struct Operator {
     stage: Stage,
     /// The Jobs and reservations as it last saw them, and whether that's still the queue's latest version.
-    jobs: [JobState; 3],
-    reserved: u8,
+    jobs: [JobNow; 3],
+    reserved: [Room; 3],
     current: bool,
-    planned: u8,
+    planned: [Room; 3],
 }
 
 @derive(Eq, Ord, Hash, Copy)
+priv enum Late { None, Sent { rooms: [Room; 3] } }
+
+@derive(Eq, Ord, Hash, Copy)
 priv struct World {
-    jobs: [JobState; 3],
-    reserved: u8,
-    /// Requests to start and to suspend a Job that are on their way.
+    jobs: [JobNow; 3],
+    reserved: [Room; 3],
+    /// Requests to start, suspend and evict a Job that are on their way: a bit for each Job. Only those for the
+    /// Job's latest version are here, because any other is refused.
     starting: u8,
     suspending: u8,
-    /// Reservations that someone sent before it crashed or gave up, and that can still arrive: a bit for each
-    /// set there could be. Only those for the queue's latest version are here, because any other is refused.
-    late: u8,
+    evicting: u8,
+    /// Reservations that someone sent before it crashed or gave up, and that will still arrive. One is enough:
+    /// only the first to arrive is saved, so the others may as well be lost.
+    late: Late,
     operators: [Operator; 2],
 }
 
 @derive(Eq, Ord, Hash, Copy)
-/// A crash is a `GiveUp`, and then a look at everything.
-priv enum Step { SeeJobs, SeeQueue, Plan, Save, Act, GiveUp }
+/// A crash is a `GiveUp` or a `GiveUpLate`, and then a look at everything.
+priv enum Step { SeeJobs, SeeQueue, Plan, Save, Act, GiveUp, GiveUpLate }
 
 @derive(Eq, Ord, Hash, Copy)
 priv enum Move {
     Operate { who: u8, step: Step },
-    Arrive { job: u8 }, Finish { job: u8 }, Delete { job: u8 },
-    Start { job: u8 }, Suspend { job: u8 }, LateSave { set: u8 },
+    Arrive { job: u8 }, Finish { job: u8 }, Delete { job: u8 }, Stopped { job: u8 },
+    Start { job: u8 }, Suspend { job: u8 }, Evict { job: u8 }, LateSave,
 }
 
 /// Mistakes that the proof has to notice. The first was in the design of this operator.
 @derive(Eq, Copy)
-priv enum Slip { None, TrustsMissing, StartsFirst, SavesAnyway, CountsRunning }
+priv enum Slip { None, TrustsMissing, StartsFirst, SavesAnyway, CountsRunning, IgnoresVersion, IgnoresPods }
 
 @derive(Eq, Copy)
-priv enum Goal { WithinQuota, NothingRuns, NothingFollows }
+priv enum Goal { WithinQuota, NothingRuns, NothingFollows, NothingMakesRoom, NothingComesBack }
 
-priv struct Model { operators: u8, jobs: u8, slip: Slip, goal: Goal }
+/// `evictions` is how often each Job can be evicted. With 0, the queue doesn't allow preemption.
+priv struct Model { operators: u8, jobs: u8, evictions: u8, slip: Slip, goal: Goal }
 
 /// What each Job requests, out of a quota of two.
 priv const CPUS: [u64; 3] = [1, 2, 1]
 
-/// The last one is urgent.
-priv const PRIORITIES: [u64; 3] = [0, 0, 9]
+priv const PRIORITIES: [u64; 3] = [0, 5, 9]
 
 priv fn bit(job: u64) -> u8 { 1u8 << job.to_u8() }
 
@@ -84,56 +103,78 @@ priv fn cpu_map(cpus: u64) -> Map<str, kube.Quantity> {
     out
 }
 
-priv fn cpus_of(set: u8) -> u64 {
-    let total: u64 = 0
-    for job in 0u64..3 { if set & bit(job) != 0 { total += CPUS[job] } }
-    total
-}
-
 /// What `reconcile` works out, from what this operator sees.
-priv fn plan(m: Model, w: World, operator: Operator) -> u8 {
+priv fn plan(m: Model, w: World, operator: Operator) -> [Room; 3] {
     let workloads: Vec<Workload> = []
     let reservations: Vec<Reservation> = []
     for job in 0u64..3 {
-        let state = operator.jobs[job]
-        let has_reservation = operator.reserved & bit(job) != 0
-        let missing = state == .Absent || state == .Deleted
+        let seen = operator.jobs[job]
+        let room = operator.reserved[job]
         // As in `list_missing`, it asks the server before it takes a Job for gone.
-        if missing && has_reservation && m.slip != .TrustsMissing { state = w.jobs[job] }
-        let counted = if m.slip == .CountsRunning { state == .Running } else { has_reservation }
-        if counted { reservations.push(Reservation { ns: "d", name: "$job", uid: "$job", requests: cpu_map(CPUS[job]) }) }
-        if state == .Absent || state == .Deleted { continue }
+        if is_missing(seen) && room != .None && m.slip != .TrustsMissing { seen = w.jobs[job] }
+        if m.slip == .CountsRunning { room = if seen.state == .Running { .Reserved { evictions: seen.evictions } } else { .None } }
+        let (evictions, evicted) = match room { .None => (0u8, false), .Reserved { evictions } => (evictions, false), .Evicted { evictions } => (evictions, true) }
+        if room != .None { reservations.push(Reservation { ns: "d", name: "$job", uid: "$job", requests: cpu_map(CPUS[job]), evictions: evictions.to_i64(), evicted }) }
+        if is_missing(seen) { continue }
         workloads.push(Workload {
             ns: "d", name: "$job", uid: "$job", priority: PRIORITIES[job], created: "$job", requests: .Some(cpu_map(CPUS[job])),
-            suspended: state == .Waiting, finished: state == .Finished,
+            suspended: seen.state == .Waiting || seen.state == .Stopping, active: has_pods(seen) && m.slip != .IgnoresPods,
+            evictions: seen.evictions.to_i64(), finished: seen.state == .Finished, resource_version: "",
         })
     }
-    let spec = ClusterQueueSpec { nominal_quota: cpu_map(2) }
-    let set: u8 = 0
-    for reservation in reserve(spec, reservations, workloads) { set = set | bit(std.num.parse_u64(reservation.uid) ?? 0) }
-    set
+    let policy: PreemptionPolicy = if m.evictions == 0 { .Never } else { .LowerPriority }
+    let spec = ClusterQueueSpec { nominal_quota: cpu_map(2), preemption: ClusterQueuePreemption { within_cluster_queue: policy } }
+    let rooms: [Room; 3] = [.None; 3]
+    for reservation in reserve(spec, reservations, workloads) {
+        let evictions = reservation.evictions.to_u8()
+        rooms[std.num.parse_u64(reservation.uid) ?? 0] = if reservation.evicted { .Evicted { evictions } } else { .Reserved { evictions } }
+    }
+    rooms
 }
 
-priv fn running_jobs(w: World) -> u8 {
-    let running: u8 = 0
-    for job in 0u64..3 { if w.jobs[job] == .Running { running = running | bit(job) } }
-    running
-}
+priv fn is_missing(job: JobNow) -> bool { job.state == .Absent || job.state == .Deleted }
+
+priv fn has_pods(job: JobNow) -> bool { job.state == .Running || job.state == .Stopping }
 
 /// The queue has a new version, so nobody's is the latest any more, and what's late is refused.
-priv fn save(m: Model, w: World, set: u8) -> World {
+priv fn save(m: Model, w: World, rooms: [Room; 3]) -> World {
     let n = w
-    n.reserved = set
-    if m.slip != .SavesAnyway { n.late = 0 }
+    n.reserved = rooms
+    if m.slip != .SavesAnyway { n.late = .None }
     for i in 0..2 { n.operators[i].current = false }
     n
 }
 
-/// The Jobs in `set` that `operator` sees in this state.
-priv fn seen_as(operator: Operator, set: u8, state: JobState) -> u8 {
-    let out: u8 = 0
-    for job in 0u64..3 { if set & bit(job) != 0 && operator.jobs[job] == state { out = out | bit(job) } }
-    out
+/// The Job has a new version, so what's on its way to it is refused.
+priv fn change(m: Model, w: World, job: u64, state: JobState, evictions: u8) -> World {
+    let n = w
+    n.jobs[job] = JobNow { state, evictions }
+    if m.slip != .IgnoresVersion {
+        n.starting = n.starting & ~bit(job)
+        n.suspending = n.suspending & ~bit(job)
+        n.evicting = n.evicting & ~bit(job)
+    }
+    n
+}
+
+/// Starts and stops Jobs, as at the end of `reconcile`.
+priv fn act(m: Model, w: World, operator: Operator) -> World {
+    let n = w
+    for job in 0u64..3 {
+        let seen = operator.jobs[job]
+        // A request for an old version is refused. One that looks the same may be old too, which allows more
+        // than can happen.
+        if seen != w.jobs[job] && m.slip != .IgnoresVersion { continue }
+        let suspended = seen.state == .Waiting || seen.state == .Stopping
+        if !suspended && seen.state != .Running { continue }
+        match operator.planned[job] {
+            .Evicted { evictions } => if !suspended || seen.evictions <= evictions { n.evicting = n.evicting | bit(job) },
+            .Reserved { .. } => if suspended { n.starting = n.starting | bit(job) },
+            // As in `still_runs`, it asks the server first.
+            .None => if !suspended && w.jobs[job].state == .Running { n.suspending = n.suspending | bit(job) },
+        }
+    }
+    n
 }
 
 priv fn operate(m: Model, w: World, who: u64, step: Step) -> Option<World> {
@@ -153,7 +194,7 @@ priv fn operate(m: Model, w: World, who: u64, step: Step) -> Option<World> {
             n.operators[who].planned = planned
             // With nothing to change it goes straight on to the Jobs.
             n.operators[who].stage = if planned == operator.reserved { .Saved } else { .Saving }
-            if m.slip == .StartsFirst { n.starting = n.starting | seen_as(operator, planned, .Waiting) }
+            if m.slip == .StartsFirst { n = act(m, n, n.operators[who]) }
         },
         .Save => {
             if operator.stage != .Saving { return .None }
@@ -164,15 +205,15 @@ priv fn operate(m: Model, w: World, who: u64, step: Step) -> Option<World> {
         },
         .Act => {
             if operator.stage != .Saved { return .None }
-            n.starting = n.starting | seen_as(operator, operator.planned, .Waiting)
-            // As in `still_runs`, it asks the server first.
-            n.suspending = n.suspending | (seen_as(operator, ~operator.planned & 7, .Running) & running_jobs(w))
+            n = act(m, w, operator)
             n.operators[who] = idle(operator)
         },
-        // It crashes, or doesn't hear back. What it has sent may still arrive.
-        .GiveUp => {
-            if operator.stage == .Idle { return .None }
-            if operator.stage == .Saving && (operator.current || m.slip == .SavesAnyway) { n.late = n.late | (1u8 << operator.planned) }
+        // It crashes, or doesn't hear back.
+        .GiveUp => { if operator.stage == .Idle { return .None }; n.operators[who] = idle(operator) },
+        // The same, but what it has sent will still arrive.
+        .GiveUpLate => {
+            if operator.stage != .Saving || !(operator.current || m.slip == .SavesAnyway) { return .None }
+            n.late = .Sent { rooms: operator.planned }
             n.operators[who] = idle(operator)
         },
     }
@@ -182,7 +223,7 @@ priv fn operate(m: Model, w: World, who: u64, step: Step) -> Option<World> {
 priv fn idle(operator: Operator) -> Operator {
     let n = operator
     n.stage = .Idle
-    n.planned = 0
+    n.planned = [.None; 3]
     n
 }
 
@@ -193,78 +234,109 @@ priv fn tidy(w: World) -> World {
     n
 }
 
+priv fn move_on(m: Model, w: World, move_: Move) -> Option<World> {
+    match move_ {
+        .Operate { who, step } => operate(m, w, who.to_u64(), step),
+        .LateSave => if w.late is .Sent { rooms } { .Some(save(m, World { late: .None, ..w }, rooms)) } else { .None },
+        .Arrive { job } => change_from(m, w, job, w.jobs[job.to_u64()].state == .Absent, .Waiting),
+        .Finish { job } => change_from(m, w, job, has_pods(w.jobs[job.to_u64()]), .Finished),
+        .Delete { job } => change_from(m, w, job, !is_missing(w.jobs[job.to_u64()]), .Deleted),
+        .Stopped { job } => change_from(m, w, job, w.jobs[job.to_u64()].state == .Stopping, .Waiting),
+        .Start { job } => {
+            let i = job.to_u64()
+            if w.starting & bit(i) == 0 { return .None }
+            let n = World { starting: w.starting & ~bit(i), ..w }
+            let suspended = w.jobs[i].state == .Waiting || w.jobs[i].state == .Stopping
+            .Some(if suspended { change(m, n, i, .Running, w.jobs[i].evictions) } else { n })
+        },
+        .Suspend { job } => {
+            let i = job.to_u64()
+            if w.suspending & bit(i) == 0 { return .None }
+            let n = World { suspending: w.suspending & ~bit(i), ..w }
+            .Some(if w.jobs[i].state == .Running { change(m, n, i, .Stopping, w.jobs[i].evictions) } else { n })
+        },
+        .Evict { job } => {
+            let i = job.to_u64()
+            let now = w.jobs[i]
+            if w.evicting & bit(i) == 0 || now.evictions == m.evictions { return .None }
+            let n = World { evicting: w.evicting & ~bit(i), ..w }
+            .Some(if is_missing(now) || now.state == .Finished { n } else { change(m, n, i, if now.state == .Running { .Stopping } else { now.state }, now.evictions + 1) })
+        },
+    }
+}
+
+priv fn change_from(m: Model, w: World, job: u8, possible: bool, state: JobState) -> Option<World> {
+    if possible { .Some(change(m, w, job.to_u64(), state, w.jobs[job.to_u64()].evictions)) } else { .None }
+}
+
 impl verify.Model<World, Move> for Model {
     fn init(_m: Model, mut out: Vec<World>) {
-        let operator = Operator { stage: .Idle, jobs: [.Absent; 3], reserved: 0, current: true, planned: 0 }
-        out.push(World { jobs: [.Absent; 3], reserved: 0, starting: 0, suspending: 0, late: 0, operators: [operator; 2] })
+        let jobs: [JobNow; 3] = [JobNow { state: .Absent, evictions: 0 }; 3]
+        let operator = Operator { stage: .Idle, jobs, reserved: [.None; 3], current: true, planned: [.None; 3] }
+        out.push(World { jobs, reserved: [.None; 3], starting: 0, suspending: 0, evicting: 0, late: .None, operators: [operator; 2] })
     }
     fn actions(m: Model, _w: World, mut out: Vec<Move>) {
-        for job in 0..m.jobs { out.push(.Arrive { job }); out.push(.Finish { job }); out.push(.Delete { job }); out.push(.Start { job }); out.push(.Suspend { job }) }
-        for set in 0u8..8 { out.push(.LateSave { set }) }
+        for job in 0..m.jobs {
+            for move_ in [Move.Arrive { job }, .Finish { job }, .Delete { job }, .Stopped { job }, .Start { job }, .Suspend { job }, .Evict { job }] { out.push(move_) }
+        }
+        out.push(.LateSave)
         for who in 0..m.operators {
-            for step in [Step.SeeJobs, .SeeQueue, .Plan, .Save, .Act, .GiveUp] { out.push(.Operate { who, step }) }
+            for step in [Step.SeeJobs, .SeeQueue, .Plan, .Save, .Act, .GiveUp, .GiveUpLate] { out.push(.Operate { who, step }) }
         }
     }
     fn step(m: Model, w: World, move_: Move) -> Option<World> {
-        let n = w
-        match move_ {
-            .Operate { who, step } => {
-                let next = operate(m, w, who.to_u64(), step)
-                if m.operators == 1 { return next }
-                return if next is .Some(changed) { .Some(tidy(changed)) } else { .None }
-            },
-            .LateSave { set } => {
-                if w.late & (1u8 << set) == 0 { return .None }
-                n = save(m, w, set)
-                n.late = n.late & ~(1u8 << set)
-                if m.operators == 2 { n = tidy(n) }
-            },
-            .Arrive { job } => { if w.jobs[job.to_u64()] != .Absent { return .None }; n.jobs[job.to_u64()] = .Waiting },
-            .Finish { job } => { if w.jobs[job.to_u64()] != .Running { return .None }; n.jobs[job.to_u64()] = .Finished },
-            .Delete { job } => { if w.jobs[job.to_u64()] == .Absent || w.jobs[job.to_u64()] == .Deleted { return .None }; n.jobs[job.to_u64()] = .Deleted },
-            .Start { job } => {
-                let i = job.to_u64()
-                if w.starting & bit(i) == 0 { return .None }
-                n.starting = w.starting & ~bit(i)
-                if w.jobs[i] == .Waiting { n.jobs[i] = .Running }
-            },
-            .Suspend { job } => {
-                let i = job.to_u64()
-                if w.suspending & bit(i) == 0 { return .None }
-                n.suspending = w.suspending & ~bit(i)
-                if w.jobs[i] == .Running { n.jobs[i] = .Waiting }
-            },
-        }
-        .Some(n)
+        let .Some(n) = move_on(m, w, move_) else { return .None }
+        .Some(if m.operators == 2 { tidy(n) } else { n })
     }
     fn check(m: Model, w: World, mut broken: Vec<verify.FailureId>) {
-        let running = running_jobs(w)
-        if m.goal == .NothingRuns { if running != 0 { broken.push(verify.FailureId.invariant("jobs", .Custom("goal"))) }; return }
-        if m.goal == .NothingFollows { if running != 0 && w.jobs[0] == .Finished { broken.push(verify.FailureId.invariant("jobs", .Custom("goal"))) }; return }
-        if cpus_of(w.reserved) > 2 { broken.push(verify.FailureId.invariant("quota", .Custom("reserves too much"))) }
-        if cpus_of(running) > 2 { broken.push(verify.FailureId.invariant("quota", .Custom("runs too much"))) }
-        if running & ~w.reserved != 0 { broken.push(verify.FailureId.invariant("jobs", .Custom("runs without a reservation"))) }
-        // It only suspends what others have started, and nobody has.
-        if w.suspending & running != 0 { broken.push(verify.FailureId.invariant("jobs", .Custom("suspends what it started"))) }
+        let reached = match m.goal {
+            .WithinQuota => false,
+            .NothingRuns => has_pods(w.jobs[0]),
+            .NothingFollows => w.jobs[0].state == .Finished && has_pods(w.jobs[1]),
+            .NothingMakesRoom => w.jobs[0] == JobNow { state: .Waiting, evictions: 1 } && w.jobs[1].state == .Running,
+            .NothingComesBack => w.jobs[0] == JobNow { state: .Running, evictions: 1 } && w.jobs[1].state == .Finished,
+        }
+        if reached { broken.push(verify.FailureId.invariant("jobs", .Custom("goal"))) }
+        if m.goal != .WithinQuota { return }
+        let (reserved, running) = (0u64, 0u64)
+        for job in 0u64..3 {
+            if w.reserved[job] != .None { reserved += CPUS[job] }
+            if !has_pods(w.jobs[job]) { continue }
+            running += CPUS[job]
+            if w.reserved[job] == .None { broken.push(verify.FailureId.invariant("jobs", .Custom("runs without a reservation"))) }
+            // It only suspends what others have started, and nobody has.
+            if w.suspending & bit(job) != 0 { broken.push(verify.FailureId.invariant("jobs", .Custom("suspends what it started"))) }
+        }
+        if reserved > 2 { broken.push(verify.FailureId.invariant("quota", .Custom("reserves too much"))) }
+        if running > 2 { broken.push(verify.FailureId.invariant("quota", .Custom("runs too much"))) }
     }
 }
 
-priv fn search(operators: u8, jobs: u8, slip: Slip, goal: Goal) -> verify.Proof<Move> {
-    verify.spec<Model, World, Move>(Model { operators, jobs, slip, goal }).try_explore(.{ name: "job queue" }).verdict
+priv fn search(operators: u8, jobs: u8, evictions: u8, slip: Slip, goal: Goal) -> verify.Proof<Move> {
+    verify.spec<Model, World, Move>(Model { operators, jobs, evictions, slip, goal }).try_explore(.{ name: "job queue" }).verdict
 }
 
-test "one operator never lets too much run" { search(1, 3, .None, .WithinQuota).assert_proved() }
+test "one operator never lets too much run" { search(1, 3, 0, .None, .WithinQuota).assert_proved() }
 
-test "nor do two" { search(2, 2, .None, .WithinQuota).assert_proved() }
+test "nor do two" { search(2, 2, 0, .None, .WithinQuota).assert_proved() }
+
+test "nor does one that preempts" { search(1, 3, 2, .None, .WithinQuota).assert_proved() }
+
+@tag("slow")
+test "nor do two that preempt" { search(2, 2, 2, .None, .WithinQuota).assert_proved() }
 
 test "the model gets somewhere, and notices mistakes" {
     verify.assert_all_break([
-        verify.breaks("a Job runs", search(1, 2, .None, .NothingRuns), kind: .None),
-        verify.breaks("another follows it", search(1, 2, .None, .NothingFollows), kind: .None),
+        verify.breaks("a Job runs", search(1, 2, 0, .None, .NothingRuns), kind: .None),
+        verify.breaks("another follows it", search(1, 2, 0, .None, .NothingFollows), kind: .None),
+        verify.breaks("one makes room for another", search(1, 2, 1, .None, .NothingMakesRoom), kind: .None),
+        verify.breaks("and runs again after it", search(1, 2, 1, .None, .NothingComesBack), kind: .None),
         // This one was in the design.
-        verify.breaks("takes a Job that it can't see for gone", search(2, 2, .TrustsMissing, .WithinQuota), kind: .None),
-        verify.breaks("starts Jobs before saving", search(2, 2, .StartsFirst, .WithinQuota), kind: .None),
-        verify.breaks("saves over a newer version", search(2, 2, .SavesAnyway, .WithinQuota), kind: .None),
-        verify.breaks("counts running Jobs, not reservations", search(1, 2, .CountsRunning, .WithinQuota), kind: .None),
+        verify.breaks("takes a Job that it can't see for gone", search(2, 2, 0, .TrustsMissing, .WithinQuota), kind: .None),
+        verify.breaks("starts Jobs before saving", search(2, 2, 0, .StartsFirst, .WithinQuota), kind: .None),
+        verify.breaks("saves over a newer version", search(2, 2, 0, .SavesAnyway, .WithinQuota), kind: .None),
+        verify.breaks("counts running Jobs, not reservations", search(1, 2, 0, .CountsRunning, .WithinQuota), kind: .None),
+        verify.breaks("starts Jobs that have changed since", search(1, 2, 1, .IgnoresVersion, .WithinQuota), kind: .None),
+        verify.breaks("gives room away before the pods have gone", search(1, 2, 1, .IgnoresPods, .WithinQuota), kind: .None),
     ])
 }

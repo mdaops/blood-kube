@@ -7,6 +7,9 @@ pub const QUEUE_NAME_LABEL: str = "queue.example.com/queue-name"
 /// On a Job: a whole number from 0. Higher goes first. 0 without it.
 pub const PRIORITY_LABEL: str = "queue.example.com/priority"
 
+/// On a Job: how many times it has been stopped to make room. The operator keeps it.
+pub const EVICTIONS_ANNOTATION: str = "queue.example.com/evictions"
+
 /// Room for Jobs. A Job that names it starts once everything it requests fits.
 @derive(std.Json, Eq, kube.Schema)
 pub struct ClusterQueue {
@@ -22,12 +25,24 @@ pub struct ClusterQueueSpec {
     @std.Json(rename: "nominalQuota") @kube.Schema(rename: "nominalQuota") pub nominal_quota: Map<str, kube.Quantity>,
     /// What happens to the Jobs behind one that doesn't fit.
     @std.Json(rename: "queueingStrategy") @kube.Schema(rename: "queueingStrategy", default: "BestEffortFIFO") pub queueing_strategy: QueueingStrategy = .BestEffortFIFO,
+    /// When a running Job is stopped to make room for another.
+    pub preemption: ClusterQueuePreemption = ClusterQueuePreemption {},
 }
 
 /// `BestEffortFIFO` lets those that fit go ahead, so a large Job can wait for a long time. `StrictFIFO`
 /// makes them wait too.
 @derive(std.Json, Copy, Eq, kube.Schema)
 pub enum QueueingStrategy { BestEffortFIFO, StrictFIFO }
+
+@derive(std.Json, Eq, kube.Schema)
+pub struct ClusterQueuePreemption {
+    /// Which Jobs of this queue may be stopped for one that doesn't fit.
+    @std.Json(rename: "withinClusterQueue") @kube.Schema(rename: "withinClusterQueue", default: "Never") pub within_cluster_queue: PreemptionPolicy = .Never,
+}
+
+/// `LowerPriority` stops those with a lower priority than the one that needs the room.
+@derive(std.Json, Copy, Eq, kube.Schema)
+pub enum PreemptionPolicy { Never, LowerPriority }
 
 @derive(std.Json, Eq, kube.Schema)
 pub struct ClusterQueueStatus {
@@ -37,7 +52,7 @@ pub struct ClusterQueueStatus {
     @std.Json(rename: "admittedWorkloads") @kube.Schema(rename: "admittedWorkloads") pub admitted_workloads: i64 = 0,
 }
 
-/// Room that's kept for one Job until it finishes.
+/// Room that's kept for one Job until it finishes, or has stopped to make room for another.
 @derive(std.Json, Eq, kube.Schema)
 pub struct Reservation {
     @std.Json(rename: "namespace") @kube.Schema(rename: "namespace") pub ns: str,
@@ -45,6 +60,10 @@ pub struct Reservation {
     /// Tells it from a later Job with the same name.
     pub uid: str,
     pub requests: Map<str, kube.Quantity>,
+    /// How many times the Job had been evicted when it got this.
+    pub evictions: i64 = 0,
+    /// The Job has to stop. The room is still taken until it has.
+    pub evicted: bool = false,
 }
 
 impl kube.Object for ClusterQueue { fn metadata(x: ClusterQueue) -> kube.ObjectMeta { x.metadata.clone() } }
