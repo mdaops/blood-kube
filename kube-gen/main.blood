@@ -27,21 +27,21 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Problem 
     let types: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
-        let a = args[i].clone()
-        if a.starts_with("--") {
-            let v = args.get_cloned(i + 1) ?? ""
-            if v.is_empty() { fail Problem { detail: "$a needs a value" } }
-            match a {
-                "--out" => out = v,
-                "--openapi" => openapi = v,
-                "--crd" => crd = v,
-                "--namespace" => prefix = v,
-                "--source" => from = v,
-                _ => fail Problem { detail: "unknown option $a" },
+        let arg = args[i].clone()
+        if arg.starts_with("--") {
+            let value = args.get_cloned(i + 1) ?? ""
+            if value.is_empty() { fail Problem { detail: "$arg needs a value" } }
+            match arg {
+                "--out" => out = value,
+                "--openapi" => openapi = value,
+                "--crd" => crd = value,
+                "--namespace" => prefix = value,
+                "--source" => from = value,
+                _ => fail Problem { detail: "unknown option $arg" },
             }
             i += 2
         } else {
-            types.push(a)
+            types.push(arg)
             i += 1
         }
     }
@@ -56,10 +56,10 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Problem 
     } else { from_crds(source)? }
     let parts = input.split("/")
     let files = write_all(defs, prefix, if from.is_empty() { parts[parts.len() - 1].clone() } else { from })?
-    for f in files {
+    for file in files {
         try {
             std.sys.Fs.make_dir_all(out)?
-            std.sys.write_text(std.path.join(out, f.name), f.text)?
+            std.sys.write_text(std.path.join(out, file.name), file.text)?
         } catch { _ => fail Problem { detail: "can't write to $out" } }
     }
     std.sys.Stdio.eprintln("wrote ${defs.len()} types in ${files.len()} files")

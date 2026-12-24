@@ -11,9 +11,9 @@ pub fn finalizer<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, object
     let held = meta.finalizers.contains(name)
     if meta.is_deleting() {
         if held {
-            if cleanup(object) is .Err(e) { fail e.clone() }
-            let rest = meta.finalizers.filter { f => f != name }
-            try { let _ = set_finalizers(api, meta, rest)? } catch { e => if !e.is_not_found() { fail e } }
+            if cleanup(object) is .Err(err) { fail err.clone() }
+            let rest = meta.finalizers.filter { other => other != name }
+            try { let _ = set_finalizers(api, meta, rest)? } catch { err => if !err.is_not_found() { fail err } }
         }
         return .Done
     }
@@ -23,8 +23,8 @@ pub fn finalizer<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, object
     done(apply(set_finalizers(api, meta, more)?))?
 }
 
-priv fn done(r: Result<Action, kube.Error>) -> Action fails { kube.Error } {
-    match r { .Ok(a) => a.clone(), .Err(e) => fail e.clone() }
+priv fn done(result: Result<Action, kube.Error>) -> Action fails { kube.Error } {
+    match result { .Ok(action) => action.clone(), .Err(err) => fail err.clone() }
 }
 
 /// Fails with a conflict if the object changed since `meta`, rather than drop someone else's.

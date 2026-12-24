@@ -29,40 +29,40 @@ pub struct Field {
 /// Why nothing was written.
 pub struct Problem { pub detail: str }
 
-priv fn get(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match v.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None }
+priv fn get(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value.get_view(key) { .Some(found) => .Some(found.to_owned()), .None => .None }
 }
 
-priv fn text(v: std.json.Value, key: str) -> str {
-    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+priv fn text(value: std.json.Value, key: str) -> str {
+    match value.get_view(key) { .Some(found) => found.as_str() ?? "", .None => "" }
 }
 
-priv fn flag(v: std.json.Value, key: str) -> bool {
-    match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false }
+priv fn flag(value: std.json.Value, key: str) -> bool {
+    match value.get_view(key) { .Some(found) => found.as_bool() ?? false, .None => false }
 }
 
-priv fn keys(v: std.json.Value) -> Vec<str> {
+priv fn keys(value: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    if value is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
     out
 }
 
-priv fn list(v: std.json.Value) -> Vec<std.json.Value> {
+priv fn list(value: std.json.Value) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
-    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    if value is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
     out
 }
 
-priv fn strings(v: Option<std.json.Value>) -> Vec<str> {
+priv fn strings(value: Option<std.json.Value>) -> Vec<str> {
     let out: Vec<str> = []
-    if v is .Some(x) { for item in list(x) { out.push(item.as_str() ?? "") } }
+    if value is .Some(found) { for item in list(found) { out.push(item.as_str() ?? "") } }
     out
 }
 
 /// A type that isn't an object of its own, or `.None` for one that is.
-priv fn scalar(s: std.json.Value) -> Option<str> {
-    if flag(s, "x-kubernetes-int-or-string") || text(s, "format") == "int-or-string" { return .Some("kube.IntOrString") }
-    match text(s, "type") {
+priv fn scalar(value: std.json.Value) -> Option<str> {
+    if flag(value, "x-kubernetes-int-or-string") || text(value, "format") == "int-or-string" { return .Some("kube.IntOrString") }
+    match text(value, "type") {
         "string" => .Some("str"),
         "integer" => .Some("i64"),
         "number" => .Some("f64"),

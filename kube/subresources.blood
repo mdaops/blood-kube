@@ -20,25 +20,25 @@ pub struct ScaleStatus {
     pub selector: str = "",
 }
 
-pub fn Api.get_scale<K>(a: Api<K>, name: str) -> Scale needs { kube.Server } fails { Error } {
-    decode<Scale>(send(Request { verb: .Get, path: sub_path(a, name, "scale")? })?)?
+pub fn Api.get_scale<K>(api: Api<K>, name: str) -> Scale needs { kube.Server } fails { Error } {
+    decode<Scale>(send(Request { verb: .Get, path: sub_path(api, name, "scale")? })?)?
 }
 
 /// Asks for this many copies. It returns before they are up.
-pub fn Api.set_scale<K>(a: Api<K>, name: str, replicas: u64) -> Scale needs { kube.Server } fails { Error } {
-    decode<Scale>(send(Request { verb: .MergePatch, path: sub_path(a, name, "scale")?, body: "{\"spec\":{\"replicas\":$replicas}}" })?)?
+pub fn Api.set_scale<K>(api: Api<K>, name: str, replicas: u64) -> Scale needs { kube.Server } fails { Error } {
+    decode<Scale>(send(Request { verb: .MergePatch, path: sub_path(api, name, "scale")?, body: "{\"spec\":{\"replicas\":$replicas}}" })?)?
 }
 
 /// Replaces every pod bit by bit, as `kubectl rollout restart` does. For Deployments, StatefulSets
 /// and DaemonSets.
-pub fn Api.restart<K: Object + std.Json>(a: Api<K>, name: str) -> K needs { kube.Server, std.sys.Clock } fails { Error } {
+pub fn Api.restart<K: Object + std.Json>(api: Api<K>, name: str) -> K needs { kube.Server, std.sys.Clock } fails { Error } {
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
-    a.patch(name, .Merge("{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$now\"}}}}}"))?
+    api.patch(name, .Merge("{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$now\"}}}}}"))?
 }
 
 /// Deletes a pod unless that would break a PodDisruptionBudget, which is a refusal with code 429.
-pub fn Api.evict(a: Api<kube.core.v1.Pod>, name: str) needs { kube.Server } fails { Error } {
-    let path = sub_path(a, name, "eviction")?
+pub fn Api.evict(api: Api<kube.core.v1.Pod>, name: str) needs { kube.Server } fails { Error } {
+    let path = sub_path(api, name, "eviction")?
     let body = "{\"apiVersion\":\"policy/v1\",\"kind\":\"Eviction\",\"metadata\":{\"name\":${std.json.encode(name)}}}"
     let _ = send(Request { verb: .Create, path, body })?
 }
@@ -56,26 +56,26 @@ pub struct LogOptions {
     pub timestamps: bool = false,
 }
 
-priv fn log_query(o: LogOptions) -> Vec<(str, str)> {
-    let q: Vec<(str, str)> = []
-    if !o.container.is_empty() { q.push(("container", o.container.clone())) }
-    if o.tail is .Some(n) { q.push(("tailLines", "$n")) }
-    if o.since_seconds is .Some(n) { q.push(("sinceSeconds", "$n")) }
-    if o.previous { q.push(("previous", "true")) }
-    if o.timestamps { q.push(("timestamps", "true")) }
-    q
+priv fn log_query(options: LogOptions) -> Vec<(str, str)> {
+    let query: Vec<(str, str)> = []
+    if !options.container.is_empty() { query.push(("container", options.container.clone())) }
+    if options.tail is .Some(n) { query.push(("tailLines", "$n")) }
+    if options.since_seconds is .Some(n) { query.push(("sinceSeconds", "$n")) }
+    if options.previous { query.push(("previous", "true")) }
+    if options.timestamps { query.push(("timestamps", "true")) }
+    query
 }
 
 /// The logs so far. Use `tail` for a pod that says a lot: a reply over the server's
 /// `max_reply_bytes` fails.
-pub fn Api.logs(a: Api<kube.core.v1.Pod>, name: str, options: LogOptions) -> str needs { kube.Server } fails { Error } {
-    send(Request { verb: .Get, path: sub_path(a, name, "log")?, query: log_query(options) })?
+pub fn Api.logs(api: Api<kube.core.v1.Pod>, name: str, options: LogOptions) -> str needs { kube.Server } fails { Error } {
+    send(Request { verb: .Get, path: sub_path(api, name, "log")?, query: log_query(options) })?
 }
 
 /// Passes on each line as it's written, until `on_line` returns `false` or the container ends.
 /// Leaves out empty lines, and a last one that was never finished.
-pub fn Api.log_stream(a: Api<kube.core.v1.Pod>, name: str, options: LogOptions, on_line: |str| -> bool) -> WatchEnd needs { kube.Server } fails { Error } {
+pub fn Api.log_stream(api: Api<kube.core.v1.Pod>, name: str, options: LogOptions, on_line: |str| -> bool) -> WatchEnd needs { kube.Server } fails { Error } {
     let query = log_query(options)
     query.push(("follow", "true"))
-    kube.Server.watch(Request { verb: .Get, path: sub_path(a, name, "log")?, query }, on_line)?
+    kube.Server.watch(Request { verb: .Get, path: sub_path(api, name, "log")?, query }, on_line)?
 }

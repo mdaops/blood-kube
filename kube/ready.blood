@@ -3,9 +3,9 @@ namespace kube.apps.v1
 
 /// Whether every pod of the latest spec is up. The status can lag behind the spec, so numbers
 /// alone aren't enough: the controller must have seen this generation.
-pub fn Deployment.is_ready(d: Deployment) -> bool {
-    let .Some(s) = d.status else { return false }
-    let want = d.spec.replicas ?? 1
-    (s.observed_generation ?? 0) >= (d.metadata.generation ?? 0)
-        && (s.updated_replicas ?? 0) >= want && (s.available_replicas ?? 0) >= want
+pub fn Deployment.is_ready(deployment: Deployment) -> bool {
+    let .Some(status) = deployment.status else { return false }
+    let want = deployment.spec.replicas ?? 1
+    (status.observed_generation ?? 0) >= (deployment.metadata.generation ?? 0)
+        && (status.updated_replicas ?? 0) >= want && (status.available_replicas ?? 0) >= want
 }

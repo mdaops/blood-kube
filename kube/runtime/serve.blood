@@ -9,74 +9,74 @@ namespace kube.runtime
 ///
 /// With a `port`, answers `/healthz`, `/readyz` and `/metrics` there, whether or not this copy leads.
 /// Anyone who can reach the port can read them.
-pub fn serve(e: LeaderElectionConfig, port: Option<u16>, work: || -> Result<(), kube.Error>)
+pub fn serve(config: LeaderElectionConfig, port: Option<u16>, work: || -> Result<(), kube.Error>)
     needs { kube.Server, Metrics, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
-    provide { Admission.None } { serve_with_webhooks(e, port, .None, work)? }
+    provide { Admission.None } { serve_with_webhooks(config, port, .None, work)? }
 }
 
 /// The same, and serves webhooks too, whether or not this copy leads.
-pub fn serve_with_webhooks(e: LeaderElectionConfig, port: Option<u16>, webhooks: Option<WebhookOptions>, work: || -> Result<(), kube.Error>)
+pub fn serve_with_webhooks(config: LeaderElectionConfig, port: Option<u16>, webhooks: Option<WebhookOptions>, work: || -> Result<(), kube.Error>)
     needs { kube.Server, Metrics, Admission, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Signals, std.Log } fails { kube.Error } {
     // Opening a watcher stops the signals from killing this thread and the ones it starts, so do it
     // before starting any. A task can't share it, so the one that waits opens its own.
     let guard = try { std.sys.Signals.open([.Term, .Int])? } catch { _ => fail kube.Error.Invalid { detail: "can't watch signals" } }
     let end: Result<(), kube.Error> = .Ok(())
-    let deaf: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
-    defer std.sync.Channel.release(move deaf)
+    let server_errors: std.sync.Channel<kube.Error> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move server_errors)
     scope {
         // The token has to outlive the task that uses it, hence the second scope.
-        let all = std.tasks.scope_token()
+        let work_scope = std.tasks.scope_token()
         scope {
-            let waiter = fork {
-                if told_to_stop() {
+            let signal_task = fork {
+                if wait_for_signal() {
                     std.Log.info("stopping")
-                    all.cancel()
+                    work_scope.cancel()
                 }
             }
             // An operator that can't answer would be restarted for no clear reason, so stop and say why.
-            let answerer = fork {
-                if port is .Some(p) {
-                    let answered: Result<(), kube.Error> = try serve_health(p)
-                    if answered is .Err(err) {
-                        let _ = deaf.try_send(err.clone())
-                        all.cancel()
+            let health_task = fork {
+                if port is .Some(number) {
+                    let result: Result<(), kube.Error> = try serve_health(number)
+                    if result is .Err(err) {
+                        let _ = server_errors.try_send(err.clone())
+                        work_scope.cancel()
                     }
                 }
             }
-            let serving = fork {
+            let webhook_task = fork {
                 if webhooks is .Some(options) {
-                    let answered: Result<(), kube.Error> = try serve_webhooks(options)
-                    if answered is .Err(err) {
-                        let _ = deaf.try_send(err.clone())
-                        all.cancel()
+                    let result: Result<(), kube.Error> = try serve_webhooks(options)
+                    if result is .Err(err) {
+                        let _ = server_errors.try_send(err.clone())
+                        work_scope.cancel()
                     }
                 }
             }
-            end = try run_leader_election(e, work)
-            std.tasks.Task.cancel(move serving)
-            std.tasks.Task.cancel(move answerer)
-            std.tasks.Task.cancel(move waiter)
+            end = try run_leader_election(config, work)
+            std.tasks.Task.cancel(move webhook_task)
+            std.tasks.Task.cancel(move health_task)
+            std.tasks.Task.cancel(move signal_task)
         }
     }
     // A cancelled task can't use the network, so do this out here.
-    release(e)
+    release(config)
     std.sys.SignalWatcher.close(move guard) ?? ()
-    if deaf.try_recv() is .Ok(err) { fail err.clone() }
+    if server_errors.try_recv() is .Ok(err) { fail err.clone() }
     if end is .Err(err) { fail err.clone() }
 }
 
 /// Waits for a signal, or until cancelled, which is `false`.
-priv fn told_to_stop() -> bool needs { std.sys.Signals, std.tasks.Tasks, std.Log } {
+priv fn wait_for_signal() -> bool needs { std.sys.Signals, std.tasks.Tasks, std.Log } {
     let signals = try { std.sys.Signals.open([.Term, .Int])? } catch {
         _ => {
             std.Log.warn("can't watch for signals, so stopping won't be tidy")
             return false
         },
     }
-    let told = false
-    while !told && !cancelled() { told = (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? .None).is_some() }
+    let signalled = false
+    while !signalled && !cancelled() { signalled = (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? .None).is_some() }
     std.sys.SignalWatcher.close(move signals) ?? ()
-    told
+    signalled
 }
 
 /// One line for each event.

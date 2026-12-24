@@ -5,9 +5,9 @@ namespace kube_gen
 pub fn from_crds(source: str) -> Vec<Def> fails { Problem } {
     let docs = try { kube.yaml_documents(source)? } catch { _ => fail Problem { detail: "not valid YAML" } }
     let out: Vec<Def> = []
-    for v in docs {
-        if text(v, "kind") != "CustomResourceDefinition" { continue }
-        let spec = get(v, "spec") ?? .Null
+    for crd in docs {
+        if text(crd, "kind") != "CustomResourceDefinition" { continue }
+        let spec = get(crd, "spec") ?? .Null
         let names = get(spec, "names") ?? .Null
         for ver in list(get(spec, "versions") ?? .Null) {
             if !flag(ver, "served") { continue }
@@ -24,32 +24,32 @@ pub fn from_crds(source: str) -> Vec<Def> fails { Problem } {
     out
 }
 
-priv fn add_object(mut out: Vec<Def>, module: str, name: str, s: std.json.Value, place: Option<Place>) {
-    let required = strings(get(s, "required"))
-    let props = get(s, "properties") ?? .Null
+priv fn add_object(mut out: Vec<Def>, module: str, name: str, schema: std.json.Value, place: Option<Place>) {
+    let required = strings(get(schema, "required"))
+    let props = get(schema, "properties") ?? .Null
     let fields: Vec<Field> = []
     if place.is_some() { fields.push(Field { json: "metadata", ty: "kube.ObjectMeta", shape: .One, required: true, doc: "" }) }
     for key in keys(props) {
         if place.is_some() && (key == "apiVersion" || key == "kind" || key == "metadata") { continue }
-        let p = get(props, key) ?? .Null
-        let shape = shape_of(p)
-        let ty = crd_type(mut out, module, "$name${upper_first(key)}", if shape == .One { p } else { inner(p) })
-        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key), doc: text(p, "description") })
+        let property = get(props, key) ?? .Null
+        let shape = shape_of(property)
+        let ty = crd_type(mut out, module, "$name${upper_first(key)}", if shape == .One { property } else { inner(property) })
+        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key), doc: text(property, "description") })
     }
-    out.push(Def { module: module.clone(), name: name.clone(), doc: text(s, "description"), fields, resource: place.clone() })
+    out.push(Def { module: module.clone(), name: name.clone(), doc: text(schema, "description"), fields, resource: place.clone() })
 }
 
 /// Nested objects have no names in a CRD, so they get one from where they are: `SiteSpecTls`.
-priv fn crd_type(mut out: Vec<Def>, module: str, name: str, p: std.json.Value) -> str {
-    match shape_of(p) {
-        .List => return "Vec<${crd_type(mut out, module, name, inner(p))}>",
-        .Map => return "Map<str, ${crd_type(mut out, module, name, inner(p))}>",
+priv fn crd_type(mut out: Vec<Def>, module: str, name: str, value: std.json.Value) -> str {
+    match shape_of(value) {
+        .List => return "Vec<${crd_type(mut out, module, name, inner(value))}>",
+        .Map => return "Map<str, ${crd_type(mut out, module, name, inner(value))}>",
         .One => (),
     }
-    if scalar(p) is .Some(ty) { return ty.clone() }
-    if get(p, "properties").is_none() || flag(p, "x-kubernetes-preserve-unknown-fields") { return "kube.Json" }
+    if scalar(value) is .Some(ty) { return ty.clone() }
+    if get(value, "properties").is_none() || flag(value, "x-kubernetes-preserve-unknown-fields") { return "kube.Json" }
     let fits = shortened(name)
-    add_object(mut out, module, fits, p, .None)
+    add_object(mut out, module, fits, value, .None)
     "$module.$fits"
 }
 
@@ -64,24 +64,24 @@ priv fn shortened(name: str) -> str {
 /// FNV-1a, in hex.
 @overflow(wrap)
 priv fn hash(text: str) -> str {
-    let h: u64 = 14_695_981_039_346_656_037
-    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
+    let code: u64 = 14_695_981_039_346_656_037
+    for i in 0..text.len() { code = (code ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
     let digits = "0123456789abcdef"
     let out = ""
     for _ in 0..8 {
-        let d = h % 16
-        out.push(digits[d..d + 1])
-        h /= 16
+        let digit = code % 16
+        out.push(digits[digit..digit + 1])
+        code /= 16
     }
     out
 }
 
-priv fn upper_first(s: str) -> str {
-    let clean = s.replace("-", "_").replace("$$", "")
+priv fn upper_first(text: str) -> str {
+    let clean = text.replace("-", "_").replace("$$", "")
     if clean.is_empty() { return clean }
-    let c = clean.byte(0)
-    if c < 'a' || c > 'z' { return clean }
+    let first = clean.byte(0)
+    if first < 'a' || first > 'z' { return clean }
     let caps = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    let i = (c - 'a').to_u64()
+    let i = (first - 'a').to_u64()
     "${caps[i..i + 1]}${clean[1..clean.len()]}"
 }

@@ -38,9 +38,9 @@ pub fn from_openapi(doc: std.json.Value, wanted: Vec<str>) -> Vec<Def> fails { P
     while !todo.is_empty() {
         let full = todo.pop() ?? ""
         if !done.insert(full.clone()) { continue }
-        let .Some(s) = get(all, full) else { continue }
-        for r in refs_in(s) { if is_struct(all, r) { todo.push(r.clone()) } }
-        out.push(def_of(all, full, s, places))
+        let .Some(schema) = get(all, full) else { continue }
+        for other in refs_in(schema) { if is_struct(all, other) { todo.push(other.clone()) } }
+        out.push(def_of(all, full, schema, places))
     }
     out
 }
@@ -53,22 +53,22 @@ priv fn built_in(full: str) -> Option<str> {
 
 priv fn is_struct(all: std.json.Value, full: str) -> bool {
     if built_in(full).is_some() { return false }
-    let .Some(s) = get(all, full) else { return false }
-    get(s, "properties").is_some()
+    let .Some(schema) = get(all, full) else { return false }
+    get(schema, "properties").is_some()
 }
 
-priv fn ref_name(s: std.json.Value) -> str { text(s, "$$ref").replace("#/definitions/", "") }
+priv fn ref_name(value: std.json.Value) -> str { text(value, "$$ref").replace("#/definitions/", "") }
 
 /// Every definition a schema's fields mention.
-priv fn refs_in(s: std.json.Value) -> Vec<str> {
+priv fn refs_in(value: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    let .Some(props) = get(s, "properties") else { return out }
+    let .Some(props) = get(value, "properties") else { return out }
     for key in keys(props) {
         // Lists and maps can nest.
         let at = get(props, key) ?? .Null
         while true {
-            let r = ref_name(at)
-            if !r.is_empty() { out.push(r) }
+            let name = ref_name(at)
+            if !name.is_empty() { out.push(name) }
             at = get(at, "items") ?? get(at, "additionalProperties") ?? .Null
             if !at.is_object() { break }
         }
@@ -84,47 +84,47 @@ priv fn reaches(all: std.json.Value, from: str, target: str) -> bool {
         let at = todo.pop() ?? ""
         if at == target { return true }
         if !seen.insert(at.clone()) { continue }
-        for r in refs_in(get(all, at) ?? .Null) { todo.push(r.clone()) }
+        for name in refs_in(get(all, at) ?? .Null) { todo.push(name.clone()) }
     }
     false
 }
 
-priv fn def_of(all: std.json.Value, full: str, s: std.json.Value, places: Map<str, Place>) -> Def {
+priv fn def_of(all: std.json.Value, full: str, schema: std.json.Value, places: Map<str, Place>) -> Def {
     let name = split_name(full)
-    let required = strings(get(s, "required"))
+    let required = strings(get(schema, "required"))
     let place = places.lookup(full)
     let fields: Vec<Field> = []
-    let props = get(s, "properties") ?? .Null
+    let props = get(schema, "properties") ?? .Null
     for key in keys(props) {
         // The client adds these to objects with a URL.
         if place.is_some() && (key == "apiVersion" || key == "kind") { continue }
-        let p = get(props, key) ?? .Null
-        let shape = shape_of(p)
-        let ty = type_name(all, full, if shape == .One { p } else { inner(p) })
-        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key) || (place.is_some() && key == "metadata"), doc: text(p, "description") })
+        let property = get(props, key) ?? .Null
+        let shape = shape_of(property)
+        let ty = type_name(all, full, if shape == .One { property } else { inner(property) })
+        fields.push(Field { json: key.clone(), ty, shape, required: required.contains(key) || (place.is_some() && key == "metadata"), doc: text(property, "description") })
     }
-    Def { module: name.0.clone(), name: name.1.clone(), doc: text(s, "description"), fields, resource: place }
+    Def { module: name.0.clone(), name: name.1.clone(), doc: text(schema, "description"), fields, resource: place }
 }
 
-priv fn shape_of(p: std.json.Value) -> Shape {
-    if text(p, "type") == "array" { .List } else if (get(p, "additionalProperties") ?? .Null).is_object() { .Map } else { .One }
+priv fn shape_of(value: std.json.Value) -> Shape {
+    if text(value, "type") == "array" { .List } else if (get(value, "additionalProperties") ?? .Null).is_object() { .Map } else { .One }
 }
 
-priv fn inner(p: std.json.Value) -> std.json.Value { get(p, "items") ?? get(p, "additionalProperties") ?? .Null }
+priv fn inner(value: std.json.Value) -> std.json.Value { get(value, "items") ?? get(value, "additionalProperties") ?? .Null }
 
-priv fn type_name(all: std.json.Value, owner: str, p: std.json.Value) -> str {
-    let r = ref_name(p)
-    if !r.is_empty() {
-        if built_in(r) is .Some(ty) { return ty.clone() }
+priv fn type_name(all: std.json.Value, owner: str, property: std.json.Value) -> str {
+    let target = ref_name(property)
+    if !target.is_empty() {
+        if built_in(target) is .Some(ty) { return ty.clone() }
         // Anything goes in these, and Blood's derived JSON can't follow a type into itself.
-        if !is_struct(all, r) || reaches(all, r, owner) { return "kube.Json" }
-        let name = split_name(r)
+        if !is_struct(all, target) || reaches(all, target, owner) { return "kube.Json" }
+        let name = split_name(target)
         return "${name.0}.${name.1}"
     }
-    match shape_of(p) {
-        .List => "Vec<${type_name(all, owner, inner(p))}>",
-        .Map => "Map<str, ${type_name(all, owner, inner(p))}>",
-        .One => scalar(p) ?? "kube.Json",
+    match shape_of(property) {
+        .List => "Vec<${type_name(all, owner, inner(property))}>",
+        .Map => "Map<str, ${type_name(all, owner, inner(property))}>",
+        .One => scalar(property) ?? "kube.Json",
     }
 }
 
@@ -133,9 +133,9 @@ priv fn places_of(doc: std.json.Value) -> Map<str, Place> {
     let out: Map<str, Place> = Map.new()
     let paths = get(doc, "paths") ?? .Null
     for path in keys(paths) {
-        let p = get(paths, path) ?? .Null
+        let item = get(paths, path) ?? .Null
         // Create says what one object looks like. List only says what a list does.
-        let post = get(p, "post") ?? .Null
+        let post = get(item, "post") ?? .Null
         let gvk = get(post, "x-kubernetes-group-version-kind") ?? .Null
         if !gvk.is_object() || path.contains("/{name}") { continue }
         let made = get(get(get(post, "responses") ?? .Null, "201") ?? .Null, "schema") ?? .Null

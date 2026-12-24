@@ -21,59 +21,59 @@ pub struct Informer {
 pub struct SharedInformers { priv inner: std.sync.Shared<Hub> }
 
 priv struct Hub {
-    keeps: Vec<Informer>,
+    informers: Vec<Informer>,
     /// Taking it out is the lock.
-    desk: std.sync.Channel<HubDesk>,
+    state: std.sync.Channel<HubState>,
 }
 
-priv struct HubDesk {
+priv struct HubState {
     /// In the order of `keeps`.
     slots: Vec<Slot>,
-    feeds: Vec<Feed>,
+    subscribers: Vec<Subscriber>,
 }
 
 priv struct Slot { listed: bool, objects: Map<str, kube.Dynamic> }
 
-/// What a controller hears: something changed in this slot. The objects have only their metadata.
-priv struct Told { slot: u64, seen: Event<kube.Dynamic> }
+/// What a controller gets when something changes in this slot. The objects have only their metadata.
+priv struct SharedEvent { slot: u64, seen: Event<kube.Dynamic> }
 
 /// How to reach one controller.
-priv struct Feed { wants: Vec<u64>, told: std.sync.Sink<Told>, bell: std.sync.Sink<bool> }
+priv struct Subscriber { wanted: Vec<u64>, shared_events: std.sync.Sink<SharedEvent>, wake: std.sync.Sink<bool> }
 
-pub fn SharedInformers.open(keeps: Vec<Informer>) -> SharedInformers fails { kube.Error } {
-    for i in 0..keeps.len() { for j in 0..i {
-        if keeps[i] == keeps[j] { fail .Invalid { detail: "${keeps[i].resource.plural} is in the shared cache twice" } }
+pub fn SharedInformers.open(informers: Vec<Informer>) -> SharedInformers fails { kube.Error } {
+    for i in 0..informers.len() { for j in 0..i {
+        if informers[i] == informers[j] { fail .Invalid { detail: "${informers[i].resource.plural} is in the shared cache twice" } }
     } }
     let slots: Vec<Slot> = []
-    for _ in keeps { slots.push(Slot { listed: false, objects: Map.new() }) }
-    let desk: std.sync.Channel<HubDesk> = std.sync.Channel.new(1)
-    put_desk(desk, HubDesk { slots, feeds: Vec.new_linear<Feed>() })
-    SharedInformers { inner: std.sync.Shared.new<Hub>(Hub { keeps: keeps.clone(), desk: move desk }) }
+    for _ in informers { slots.push(Slot { listed: false, objects: Map.new() }) }
+    let state: std.sync.Channel<HubState> = std.sync.Channel.new(1)
+    put_state(state, HubState { slots, subscribers: Vec.new_linear<Subscriber>() })
+    SharedInformers { inner: std.sync.Shared.new<Hub>(Hub { informers: informers.clone(), state: move state }) }
 }
 
 /// Once nothing uses it any more.
 pub fn SharedInformers.close(move shared: SharedInformers) {
     let SharedInformers { inner } = move shared
-    std.sync.Shared.release_with<Hub>(move inner) { move h =>
-        let Hub { keeps: _, desk } = move h
-        std.sync.Channel.close_drain<HubDesk>(move desk) { move d => free_desk(move d) }
+    std.sync.Shared.release_with<Hub>(move inner) { move hub =>
+        let Hub { informers: _, state } = move hub
+        std.sync.Channel.close_drain<HubState>(move state) { move contents => release_state(move contents) }
     }
 }
 
-priv fn free_desk(move d: HubDesk) {
-    let HubDesk { slots: _, feeds } = move d
-    Vec.drain_with<Feed>(move feeds) { move f =>
-        let Feed { wants: _, told, bell } = move f
-        std.sync.Sink.release(move told)
-        std.sync.Sink.release(move bell)
+priv fn release_state(move state: HubState) {
+    let HubState { slots: _, subscribers } = move state
+    Vec.drain_with<Subscriber>(move subscribers) { move subscriber =>
+        let Subscriber { wanted: _, shared_events, wake } = move subscriber
+        std.sync.Sink.release(move shared_events)
+        std.sync.Sink.release(move wake)
     }
 }
 
 /// There's always room, because whoever puts it back took it out.
-priv fn put_desk(ch: std.sync.Channel<HubDesk>, move d: HubDesk) {
-    match ch.try_send(move d) {
+priv fn put_state(ch: std.sync.Channel<HubState>, move state: HubState) {
+    match ch.try_send(move state) {
         .Ok(_) => (),
-        .Err(.Full { item }) | .Err(.Closed { item }) => free_desk(move item),
+        .Err(.Full { item }) | .Err(.Closed { item }) => release_state(move item),
     }
 }
 
@@ -81,94 +81,94 @@ priv fn share_hub(shared: SharedInformers) -> SharedInformers { SharedInformers 
 
 /// Watches everything it keeps, until cancelled or until one of them can't go on.
 pub fn SharedInformers.watch(shared: SharedInformers) needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
-    let keeps = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { h => h.keeps.clone() }
-    let n = keeps.len()
+    let informers = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { hub => hub.informers.clone() }
+    let n = informers.len()
     if n == 0 { return }
     let _ = std.tasks.all_n<(), kube.Error>(n, n) { i =>
-        try watcher<kube.Dynamic>(kube.Api.dynamic(keeps[i].resource, keeps[i].ns), keeps[i].selector) { seen => announce(shared, i, seen) }
+        try watcher<kube.Dynamic>(kube.Api.dynamic(informers[i].resource, informers[i].ns), informers[i].selector) { seen => publish(shared, i, seen) }
     }?
 }
 
-priv fn with_desk<R>(shared: SharedInformers, f: |mut HubDesk| -> R) -> R {
-    std.sync.Shared.with<Hub, R>(shared.inner) { h =>
-        let d: HubDesk = h.desk.recv() ?? empty_hub()
-        let out = f(mut d)
-        put_desk(h.desk, move d)
+priv fn with_state<R>(shared: SharedInformers, use_state: |mut HubState| -> R) -> R {
+    std.sync.Shared.with<Hub, R>(shared.inner) { hub =>
+        let state: HubState = hub.state.recv() ?? empty_hub()
+        let out = use_state(mut state)
+        put_state(hub.state, move state)
         out
     }
 }
 
-priv fn empty_hub() -> HubDesk { HubDesk { slots: [], feeds: Vec.new_linear<Feed>() } }
+priv fn empty_hub() -> HubState { HubState { slots: [], subscribers: Vec.new_linear<Subscriber>() } }
 
-/// Stores a change, and only then tells the controllers, so they can always find what they hear of.
-priv fn announce(shared: SharedInformers, slot: u64, seen: Event<kube.Dynamic>) {
-    let brief = briefly(seen)
-    with_desk<()>(shared) { mut d =>
-        store_in(mut d.slots[slot], seen)
+/// Stores a change, and only then notifies the controllers, so they can always find what they were notified of.
+priv fn publish(shared: SharedInformers, slot: u64, seen: Event<kube.Dynamic>) {
+    let trimmed = metadata_only(seen)
+    with_state<()>(shared) { mut state =>
+        store_in(mut state.slots[slot], seen)
         // One whose controller has stopped is closed, and takes nothing.
-        for f in d.feeds { if f.wants.contains(slot) { tell_feed(f, slot, brief) } }
+        for subscriber in state.subscribers { if subscriber.wanted.contains(slot) { notify(subscriber, slot, trimmed) } }
     }
 }
 
-priv fn tell_feed(f: Feed, slot: u64, seen: Event<kube.Dynamic>) {
-    let _ = f.told.send(Told { slot, seen: seen.clone() })
-    let _ = f.bell.try_send(true)
+priv fn notify(subscriber: Subscriber, slot: u64, seen: Event<kube.Dynamic>) {
+    let _ = subscriber.shared_events.send(SharedEvent { slot, seen: seen.clone() })
+    let _ = subscriber.wake.try_send(true)
 }
 
-priv fn store_in(mut s: Slot, seen: Event<kube.Dynamic>) {
+priv fn store_in(mut slot_state: Slot, seen: Event<kube.Dynamic>) {
     match seen {
         .Restarted { objects } => {
-            s.objects = Map.new()
-            for x in objects { s.objects.insert(name_of(x.metadata()), x.clone()) }
-            s.listed = true
+            slot_state.objects = Map.new()
+            for item in objects { slot_state.objects.insert(name_of(item.metadata()), item.clone()) }
+            slot_state.listed = true
         },
-        .Applied { object } => s.objects.insert(name_of(object.metadata()), object.clone()),
-        .Deleted { object } => { let _ = s.objects.remove(name_of(object.metadata())) },
+        .Applied { object } => slot_state.objects.insert(name_of(object.metadata()), object.clone()),
+        .Deleted { object } => { let _ = slot_state.objects.remove(name_of(object.metadata())) },
     }
 }
 
 /// Finding links takes only the metadata, so there's no need to send every controller the rest.
-priv fn briefly(seen: Event<kube.Dynamic>) -> Event<kube.Dynamic> {
+priv fn metadata_only(seen: Event<kube.Dynamic>) -> Event<kube.Dynamic> {
     match seen {
         .Restarted { objects } => {
             let out: Vec<kube.Dynamic> = []
-            for x in objects { out.push(brief_of(x)) }
+            for item in objects { out.push(trim(item)) }
             .Restarted(out)
         },
-        .Applied { object } => .Applied(brief_of(object)),
-        .Deleted { object } => .Deleted(brief_of(object)),
+        .Applied { object } => .Applied(trim(object)),
+        .Deleted { object } => .Deleted(trim(object)),
     }
 }
 
-priv fn brief_of(x: kube.Dynamic) -> kube.Dynamic { kube.Dynamic { json: "{\"metadata\":${std.json.encode(x.metadata())}}" } }
+priv fn trim(object: kube.Dynamic) -> kube.Dynamic { kube.Dynamic { json: "{\"metadata\":${std.json.encode(object.metadata())}}" } }
 
 /// Where a watch's objects are, if they're shared.
 priv fn slot_for(shared: SharedInformers, keep: Informer) -> Option<u64> {
-    let keeps = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { h => h.keeps.clone() }
-    for i in 0..keeps.len() { if keeps[i] == keep { return .Some(i) } }
+    let informers = std.sync.Shared.with<Hub, Vec<Informer>>(shared.inner) { hub => hub.informers.clone() }
+    for i in 0..informers.len() { if informers[i] == keep { return .Some(i) } }
     .None
 }
 
-/// Tells a controller about these from now on, starting with what's there already. Both happen under
+/// Notifies a controller of these from now on, starting with what's there already. Both happen under
 /// one lock, so no change can fall between them.
-priv fn subscribe(shared: SharedInformers, wants: Vec<u64>, told: std.sync.Channel<Told>, bell: std.sync.Channel<bool>) {
-    with_desk<()>(shared) { mut d =>
-        let feed = Feed { wants: wants.clone(), told: told.sink(), bell: bell.sink() }
-        for slot in wants {
-            if !d.slots[slot].listed { continue }
+priv fn subscribe(shared: SharedInformers, wanted: Vec<u64>, shared_events: std.sync.Channel<SharedEvent>, wake: std.sync.Channel<bool>) {
+    with_state<()>(shared) { mut state =>
+        let subscriber = Subscriber { wanted: wanted.clone(), shared_events: shared_events.sink(), wake: wake.sink() }
+        for slot in wanted {
+            if !state.slots[slot].listed { continue }
             let all: Vec<kube.Dynamic> = []
-            for key in d.slots[slot].objects.keys() { if d.slots[slot].objects.lookup(key) is .Some(x) { all.push(brief_of(x)) } }
-            tell_feed(feed, slot, .Restarted(all))
+            for key in state.slots[slot].objects.keys() { if state.slots[slot].objects.lookup(key) is .Some(object) { all.push(trim(object)) } }
+            notify(subscriber, slot, .Restarted(all))
         }
-        d.feeds.push_linear(move feed)
+        state.subscribers.push_linear(move subscriber)
     }
 }
 
 /// These objects from one slot, or all of them for `.None`.
 priv fn fetch(shared: SharedInformers, slot: u64, keys: Option<Vec<str>>) -> Vec<kube.Dynamic> {
-    with_desk<Vec<kube.Dynamic>>(shared) { mut d =>
+    with_state<Vec<kube.Dynamic>>(shared) { mut state =>
         let out: Vec<kube.Dynamic> = []
-        for key in keys ?? d.slots[slot].objects.keys() { if d.slots[slot].objects.lookup(key) is .Some(x) { out.push(x) } }
+        for key in keys ?? state.slots[slot].objects.keys() { if state.slots[slot].objects.lookup(key) is .Some(object) { out.push(object) } }
         out
     }
 }

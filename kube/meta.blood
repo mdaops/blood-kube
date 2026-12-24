@@ -27,7 +27,7 @@ pub fn ObjectMeta.named(name: str) -> ObjectMeta {
 }
 
 /// Being deleted, and waiting for its finalizers.
-pub fn ObjectMeta.is_deleting(m: ObjectMeta) -> bool { m.deletion_timestamp.is_some() }
+pub fn ObjectMeta.is_deleting(meta: ObjectMeta) -> bool { meta.deletion_timestamp.is_some() }
 
 /// `metav1.OwnerReference`: deleting the owner deletes this object too.
 @derive(std.Json, Eq)
@@ -84,8 +84,8 @@ impl std.Json for IntOrString {
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         at = std.json.skip_ws(bytes, at)
         if at < bytes.len && bytes[at] == '"' {
-            let s: str = std.Json.from_json_at(bytes, mut at, depth)?
-            return .Str(s)
+            let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+            return .Str(text)
         }
         let n: i64 = std.Json.from_json_at(bytes, mut at, depth)?
         .Int(n)

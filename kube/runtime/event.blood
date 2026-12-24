@@ -5,7 +5,7 @@ namespace kube.runtime
 /// is only logged, because a note is never worth stopping work for.
 pub fn publish_event(kind: kube.ResourceType, about: kube.ObjectMeta, by: str, warning: bool, reason: str, message: str)
     needs { kube.Server, std.sys.Clock, std.Log } {
-    try { write_event(kind, about, by, warning, reason, message)? } catch { e => std.Log.warn("recording $reason: ${e.describe()}") }
+    try { write_event(kind, about, by, warning, reason, message)? } catch { err => std.Log.warn("recording $reason: ${err.describe()}") }
 }
 
 priv fn write_event(kind: kube.ResourceType, about: kube.ObjectMeta, by: str, warning: bool, reason: str, message: str)
@@ -35,14 +35,14 @@ priv fn write_event(kind: kube.ResourceType, about: kube.ObjectMeta, by: str, wa
 /// A short code for some text, good for names and labels. It isn't for security.
 @overflow(wrap)
 pub fn code_of(text: str) -> str {
-    let h: u64 = 14_695_981_039_346_656_037
-    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
+    let code: u64 = 14_695_981_039_346_656_037
+    for i in 0..text.len() { code = (code ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
     let digits = "0123456789abcdef"
     let out = ""
     for _ in 0..16 {
-        let d = h % 16
-        out.push(digits[d..d + 1])
-        h /= 16
+        let digit = code % 16
+        out.push(digits[digit..digit + 1])
+        code /= 16
     }
     out
 }

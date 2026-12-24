@@ -67,11 +67,11 @@ pub struct Controller<K> {
 ///
 /// An object can go while no copy of the program is running. Things linked to it by annotation
 /// still bring it up at the next start. For things outside the cluster, use `finalizer`.
-pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
+pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(controller: Controller<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
-    let all: Workers<K> = Workers.open(c)?
-    defer Workers.close(move all)
-    all.work(0, reconcile)?
+    let workers: Workers<K> = Workers.open(controller)?
+    defer Workers.close(move workers)
+    workers.work(0, reconcile)?
 }
 
 /// Shares one controller among several tasks, for a `reconcile` that spends its time waiting:
@@ -82,86 +82,86 @@ pub fn run<K: kube.Object + std.Json + std.Clone + std.Portable>(c: Controller<K
 ///
 /// Two workers never have the same object at once. If it changes while one has it, it comes up again.
 pub struct Workers<K> {
-    c: Controller<K>,
+    controller: Controller<K>,
     cache: Cache,
-    /// What the watchers have to say, in order.
-    news: std.sync.Channel<News<K>>,
-    /// What the shared cache has to say, if there is one.
-    told: std.sync.Channel<Told>,
+    /// What the watchers have seen, in order.
+    messages: std.sync.Channel<Message<K>>,
+    /// What the shared cache has seen, if there is one.
+    shared_events: std.sync.Channel<SharedEvent>,
     /// Which of the watches the shared cache takes care of, and where it keeps their objects.
     slots: Vec<Option<u64>>,
     /// Holds one item when there's something for an idle worker to look at.
-    bell: std.sync.Channel<bool>,
+    wake: std.sync.Channel<bool>,
     /// Taking it out is the lock.
-    desk: std.sync.Channel<Desk<K>>,
+    state: std.sync.Channel<ControllerState<K>>,
 }
 
-priv struct Desk<K> { store: Map<str, K>, queue: Queue, listed: bool }
+priv struct ControllerState<K> { store: Map<str, K>, queue: Queue, listed: bool }
 
-priv fn empty_desk<K>(debounce_ms: u64) -> Desk<K> { Desk { store: Map.new(), queue: Queue.debounced(debounce_ms), listed: false } }
+priv fn empty_state<K>(debounce_ms: u64) -> ControllerState<K> { ControllerState { store: Map.new(), queue: Queue.debounced(debounce_ms), listed: false } }
 
-pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } { open_with(c, new_cache(watches_of(c))?, []) }
+pub fn Workers.open<K: std.Clone + std.Portable>(controller: Controller<K>) -> Workers<K> fails { kube.Error } { open_with(controller, new_cache(watches_of(controller))?, []) }
 
 /// The same, but reads what it can from `shared`. Whatever that doesn't keep it watches itself.
-pub fn Workers.open_sharing<K: std.Clone + std.Portable>(c: Controller<K>, shared: SharedInformers) -> Workers<K> fails { kube.Error } {
+pub fn Workers.open_sharing<K: std.Clone + std.Portable>(controller: Controller<K>, shared: SharedInformers) -> Workers<K> fails { kube.Error } {
     let slots: Vec<Option<u64>> = []
-    for w in watches_of(c) {
-        slots.push(if w.keep { slot_for(shared, Informer { resource: w.resource.clone(), selector: w.selector.clone(), ns: reach(c.api, w) }) } else { .None })
+    for watch in watches_of(controller) {
+        slots.push(if watch.keep { slot_for(shared, Informer { resource: watch.resource.clone(), selector: watch.selector.clone(), ns: namespace_to_watch(controller.api, watch) }) } else { .None })
     }
-    let kinds = kinds_of(watches_of(c), slots)?
-    let all = open_with(c, Cache { kinds: move kinds, shared: .Some(share_hub(shared)) }, slots)
-    let wants: Vec<u64> = []
-    for s in slots { if s is .Some(at) { wants.push(at) } }
-    subscribe(shared, wants, all.told, all.bell)
-    all
+    let kinds = kinds_of(watches_of(controller), slots)?
+    let workers = open_with(controller, Cache { kinds: move kinds, shared: .Some(share_hub(shared)) }, slots)
+    let wanted: Vec<u64> = []
+    for slot in slots { if slot is .Some(at) { wanted.push(at) } }
+    subscribe(shared, wanted, workers.shared_events, workers.wake)
+    workers
 }
 
-priv fn open_with<K: std.Clone + std.Portable>(c: Controller<K>, move cache: Cache, slots: Vec<Option<u64>>) -> Workers<K> {
-    let desk: std.sync.Channel<Desk<K>> = std.sync.Channel.new(1)
-    let _ = desk.send(empty_desk(c.debounce_ms))
-    Workers { c: c.clone(), cache: move cache, news: std.sync.Channel.unbounded(), told: std.sync.Channel.unbounded(), slots: slots.clone(), bell: std.sync.Channel.new(1), desk: move desk }
+priv fn open_with<K: std.Clone + std.Portable>(controller: Controller<K>, move cache: Cache, slots: Vec<Option<u64>>) -> Workers<K> {
+    let state: std.sync.Channel<ControllerState<K>> = std.sync.Channel.new(1)
+    let _ = state.send(empty_state(controller.debounce_ms))
+    Workers { controller: controller.clone(), cache: move cache, messages: std.sync.Channel.unbounded(), shared_events: std.sync.Channel.unbounded(), slots: slots.clone(), wake: std.sync.Channel.new(1), state: move state }
 }
 
 /// Once every worker has stopped.
-pub fn Workers.close<K: std.Portable>(move all: Workers<K>) {
-    let Workers { c: _, cache, news, told, slots: _, bell, desk } = move all
+pub fn Workers.close<K: std.Portable>(move workers: Workers<K>) {
+    let Workers { controller: _, cache, messages, shared_events, slots: _, wake, state } = move workers
     // The shared cache may outlive us, and mustn't go on filling these.
-    std.sync.Channel.close(told)
-    std.sync.Channel.release(move told)
+    std.sync.Channel.close(shared_events)
+    std.sync.Channel.release(move shared_events)
     Cache.close(move cache)
-    std.sync.Channel.release(move news)
-    std.sync.Channel.release(move bell)
-    std.sync.Channel.release(move desk)
+    std.sync.Channel.release(move messages)
+    std.sync.Channel.release(move wake)
+    std.sync.Channel.release(move state)
 }
 
 /// Works until cancelled, or until the controller can't go on. Exactly one worker must be number 0:
 /// it does the watching too.
-pub fn Workers.work<K: kube.Object + std.Json + std.Clone + std.Portable>(all: Workers<K>, number: u64, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
+pub fn Workers.work<K: kube.Object + std.Json + std.Clone + std.Portable>(workers: Workers<K>, number: u64, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { kube.Server, Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
     if number != 0 {
-        work_on(all, reconcile)?
+        work_on(workers, reconcile)?
         return
     }
     // The watchers get tasks of their own. The work happens here, on the caller's.
     let end: Result<(), kube.Error> = scope {
-        let primary = fork { follow_primary(all) }
-        let owned = fork { follow_owned(all) }
-        let end: Result<(), kube.Error> = try work_on(all, reconcile)
+        let primary = fork { watch_primary(workers) }
+        let owned = fork { watch_linked_types(workers) }
+        let end: Result<(), kube.Error> = try work_on(workers, reconcile)
         std.tasks.Task.cancel(move primary)
         std.tasks.Task.cancel(move owned)
         end
     }
-    if end is .Err(e) { fail e.clone() }
+    if end is .Err(err) { fail err.clone() }
 }
 
-/// Passes on news from a watcher, and wakes a worker if they're all idle.
-priv fn tell<K: std.Portable>(all: Workers<K>, move item: News<K>) {
-    let _ = all.news.send(move item)
-    let _ = all.bell.try_send(true)
+/// Passes on a message from a watcher, and wakes a worker if they're all idle.
+priv fn send_message<K: std.Portable>(workers: Workers<K>, move item: Message<K>) {
+    let _ = workers.messages.send(move item)
+    let _ = workers.wake.try_send(true)
 }
 
-/// What the watching tasks tell the workers.
-priv enum News<K> {
+/// What the watching tasks send to the workers.
+priv enum Message<K> {
     /// Every object there is, by key.
     All { objects: Map<str, K> },
     Put { key: str, object: K },
@@ -178,17 +178,17 @@ priv enum News<K> {
 
 priv fn key_of(ns: str, name: str) -> str { "$ns/$name" }
 
-priv fn follow_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(all: Workers<K>)
+priv fn watch_primary<K: kube.Object + std.Json + std.Clone + std.Portable>(workers: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let end: Result<(), kube.Error> = try watcher<K>(all.c.api, all.c.selector) { seen => tell(all, news_of(seen)) }
-    if end is .Err(e) { tell(all, .Failed(e.clone())) }
+    let end: Result<(), kube.Error> = try watcher<K>(workers.controller.api, workers.controller.selector) { seen => send_message(workers, message_of(seen)) }
+    if end is .Err(err) { send_message(workers, .Failed(err.clone())) }
 }
 
-priv fn news_of<K: kube.Object + std.Clone>(seen: Event<K>) -> News<K> {
+priv fn message_of<K: kube.Object + std.Clone>(seen: Event<K>) -> Message<K> {
     match seen {
         .Restarted { objects } => {
             let all: Map<str, K> = Map.new()
-            for x in objects { all.insert(name_of(x.metadata()), x.clone()) }
+            for item in objects { all.insert(name_of(item.metadata()), item.clone()) }
             .All(move all)
         },
         .Applied { object } => .Put { key: name_of(object.metadata()), object: object.clone() },
@@ -196,79 +196,79 @@ priv fn news_of<K: kube.Object + std.Clone>(seen: Event<K>) -> News<K> {
     }
 }
 
-priv fn name_of(m: kube.ObjectMeta) -> str { key_of(m.ns, m.name) }
+priv fn name_of(meta: kube.ObjectMeta) -> str { key_of(meta.ns, meta.name) }
 
 /// The key of the `kind` that controls an object, if one does.
-priv fn controller_of(m: kube.ObjectMeta, kind: kube.ResourceType) -> Option<str> {
-    for o in m.owner_references {
+priv fn controller_of(meta: kube.ObjectMeta, kind: kube.ResourceType) -> Option<str> {
+    for owner in meta.owner_references {
         // The version can differ, because one type can be served as several.
-        let group = if o.api_version.contains("/") { o.api_version.split("/")[0].clone() } else { "" }
-        if (o.controller ?? false) && o.kind == kind.kind && group == kind.group {
-            return .Some(key_of(if kind.scope == .Cluster { "" } else { m.ns }, o.name))
+        let group = if owner.api_version.contains("/") { owner.api_version.split("/")[0].clone() } else { "" }
+        if (owner.controller ?? false) && owner.kind == kind.kind && group == kind.group {
+            return .Some(key_of(if kind.scope == .Cluster { "" } else { meta.ns }, owner.name))
         }
     }
     .None
 }
 
 /// The key of the `K` that a watched object leads to.
-priv fn linked(m: kube.ObjectMeta, link: Link, kind: kube.ResourceType) -> Option<str> {
+priv fn linked(meta: kube.ObjectMeta, link: Link, kind: kube.ResourceType) -> Option<str> {
     match link {
-        .Owner => controller_of(m, kind),
+        .Owner => controller_of(meta, kind),
         .Annotation { name } => {
             // Anyone can write an annotation, so check that it could be a key.
-            let key = m.annotations.lookup(name) ?? ""
+            let key = meta.annotations.lookup(name) ?? ""
             let parts = key.split("/")
             let fits = parts.len() == 2 && !parts[1].is_empty() && parts[0].is_empty() == (kind.scope == .Cluster)
             if fits { .Some(key) } else { .None }
         },
         .Label { name } => {
-            let value = m.labels.lookup(name) ?? ""
-            if value.is_empty() { .None } else { .Some(key_of(if kind.scope == .Cluster { "" } else { m.ns }, value)) }
+            let value = meta.labels.lookup(name) ?? ""
+            if value.is_empty() { .None } else { .Some(key_of(if kind.scope == .Cluster { "" } else { meta.ns }, value)) }
         },
         .Everyone => .None,
     }
 }
 
-priv fn watches_of<K>(c: Controller<K>) -> Vec<Watch> {
-    let all: Vec<Watch> = c.watches.clone()
-    for r in c.owns { all.push(Watch { resource: r.clone(), to: .Owner }) }
+priv fn watches_of<K>(controller: Controller<K>) -> Vec<Watch> {
+    let all: Vec<Watch> = controller.watches.clone()
+    for resource in controller.owns { all.push(Watch { resource: resource.clone(), to: .Owner }) }
     all
 }
 
 /// The namespace to watch, or `.None` for all of them.
-priv fn reach<K>(primary: kube.Api<K>, w: Watch) -> Option<str> {
-    if w.resource.scope == .Cluster { .None } else { primary.ns.clone() }
+priv fn namespace_to_watch<K>(primary: kube.Api<K>, watch: Watch) -> Option<str> {
+    if watch.resource.scope == .Cluster { .None } else { primary.ns.clone() }
 }
 
-priv fn follow_owned<K: std.Portable>(all: Workers<K>)
+priv fn watch_linked_types<K: std.Portable>(workers: Workers<K>)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } {
-    let every = watches_of(all.c)
+    let every = watches_of(workers.controller)
     let watches: Vec<Watch> = []
-    for i in 0..every.len() { if (all.slots.get_cloned(i) ?? .None).is_none() { watches.push(every[i].clone()) } }
+    for i in 0..every.len() { if (workers.slots.get_cloned(i) ?? .None).is_none() { watches.push(every[i].clone()) } }
     let n = watches.len()
     if n == 0 {
         // Nothing to watch, so just wait to be cancelled.
         loop { try { std.tasks.sleep(std.time.seconds(3_600))? } catch { std.tasks.Cancelled { .. } => return } }
     }
-    let ended = std.tasks.all_n<(), kube.Error>(n, n) { i => try follow_linked(all, watches[i]) }
-    if ended is .Err(e) { tell(all, .Failed(e.clone())) }
+    let ended = std.tasks.all_n<(), kube.Error>(n, n) { i => try watch_linked(workers, watches[i]) }
+    if ended is .Err(err) { send_message(workers, .Failed(err.clone())) }
 }
 
-priv fn follow_linked<K: std.Portable>(all: Workers<K>, w: Watch)
+priv fn watch_linked<K: std.Portable>(workers: Workers<K>, watch: Watch)
     needs { kube.Server, std.tasks.Tasks, std.sys.Random, std.Log } fails { kube.Error } {
-    let primary = all.c.api
-    let ns = reach(primary, w)
-    let everyone = w.to is .Everyone
+    let primary = workers.controller.api
+    let ns = namespace_to_watch(primary, watch)
+    let everyone = watch.to is .Everyone
     // Which `K` each object leads to, to notice one deleted while we weren't watching.
     let links: Map<str, str> = Map.new()
-    watcher<kube.Dynamic>(kube.Api.dynamic(w.resource, ns), w.selector) { seen =>
-        if w.keep {
-            // The worker finds the links itself, so it never queues a `K` before it has the news.
-            tell(all, .Kept { resource: w.resource.clone(), seen: seen.clone(), everyone })
+    watcher<kube.Dynamic>(kube.Api.dynamic(watch.resource, ns), watch.selector) { seen =>
+        if watch.keep {
+            // The worker finds the links itself, so it never queues a `K` before it has the message.
+            send_message(workers, .Kept { resource: watch.resource.clone(), seen: seen.clone(), everyone })
         } else if everyone {
-            tell(all, .AllTouched)
+            send_message(workers, .AllTouched)
         } else {
-            for key in relink(mut links, seen, w.to, primary.resource) { tell(all, .Touched(key.clone())) }
+            for key in relink(mut links, seen, watch.to, primary.resource) { send_message(workers, .Touched(key.clone())) }
         }
     }?
 }
@@ -279,18 +279,18 @@ priv fn relink(mut links: Map<str, str>, seen: Event<kube.Dynamic>, link: Link, 
     match seen {
         .Restarted { objects } => {
             let fresh: Map<str, str> = Map.new()
-            for x in objects {
-                let m = x.metadata()
-                if linked(m, link, kind) is .Some(key) { fresh.insert(name_of(m), key.clone()) }
+            for item in objects {
+                let meta = item.metadata()
+                if linked(meta, link, kind) is .Some(key) { fresh.insert(name_of(meta), key.clone()) }
             }
             for child in links.keys() { if fresh.lookup(child) != links.lookup(child) { out.push(links.lookup(child) ?? "") } }
             for child in fresh.keys() { out.push(fresh.lookup(child) ?? "") }
             links = fresh
         },
         .Applied { object } => {
-            let m = object.metadata()
-            let child = name_of(m)
-            let now = linked(m, link, kind)
+            let meta = object.metadata()
+            let child = name_of(meta)
+            let now = linked(meta, link, kind)
             // One that changed hands matters to both.
             if links.lookup(child) is .Some(old) { if now != .Some(old.clone()) { out.push(old.clone()) } }
             match now {
@@ -302,15 +302,15 @@ priv fn relink(mut links: Map<str, str>, seen: Event<kube.Dynamic>, link: Link, 
             }
         },
         .Deleted { object } => {
-            let m = object.metadata()
-            if links.remove(name_of(m)) is .Some(old) { out.push(old.clone()) } else if linked(m, link, kind) is .Some(key) { out.push(key.clone()) }
+            let meta = object.metadata()
+            if links.remove(name_of(meta)) is .Some(old) { out.push(old.clone()) } else if linked(meta, link, kind) is .Some(key) { out.push(key.clone()) }
         },
     }
     out
 }
 
-/// Takes in one piece of news, and queues what it affects.
-priv fn hear<K: std.Clone>(mut store: Map<str, K>, cache: Cache, mut queue: Queue, item: News<K>, kind: kube.ResourceType) fails { kube.Error } {
+/// Stores what one message says, and queues what it affects.
+priv fn handle_message<K: std.Clone>(mut store: Map<str, K>, cache: Cache, mut queue: Queue, item: Message<K>, kind: kube.ResourceType) fails { kube.Error } {
     match item {
         .All { objects } => {
             for key in store.keys() { if !objects.contains(key) { queue.add(key) } }
@@ -328,112 +328,112 @@ priv fn hear<K: std.Clone>(mut store: Map<str, K>, cache: Cache, mut queue: Queu
         .Touched { key } => queue.add(key),
         .AllTouched => for key in store.keys() { queue.add(key) },
         .Kept { resource, seen, everyone } => {
-            for key in take_in(cache, resource, seen, kind) { queue.add(key) }
+            for key in update(cache, resource, seen, kind) { queue.add(key) }
             if everyone { for key in store.keys() { queue.add(key) } }
         },
         .Failed { error } => fail error.clone(),
     }
 }
 
-priv fn work_on<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
+priv fn work_on<K: kube.Object + std.Clone + std.Portable>(workers: Workers<K>, reconcile: |Request<K>, Cache| -> Result<Action, kube.Error>)
     needs { Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log } fails { kube.Error } {
-    let c = all.c
-    let who = label("controller", if c.name.is_empty() { std.text.ascii_lower_str(c.api.resource.kind) } else { c.name.clone() })
+    let controller = workers.controller
+    let metric_labels = label("controller", if controller.name.is_empty() { std.text.ascii_lower_str(controller.api.resource.kind) } else { controller.name.clone() })
     while !cancelled() {
         let now = std.sys.Clock.now()
-        let turn = next_turn(all, who, now)?
-        let .Some(req) = turn.0 else {
-            idle(all, turn.1)
+        let next = next_request(workers, metric_labels, now)?
+        let .Some(req) = next.0 else {
+            wait_for_work(workers, next.1)
             continue
         }
-        let result = reconcile(req, all.cache)
-        Metrics.observe("controller_runtime_reconcile_time_seconds", who, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
+        let result = reconcile(req, workers.cache)
+        Metrics.observe("controller_runtime_reconcile_time_seconds", metric_labels, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
         let key = key_of(req.ns, req.name)
-        let desk: Desk<K> = all.desk.recv() ?? empty_desk(0)
-        desk.queue.set_now(std.sys.Clock.now())
-        desk.queue.done(key)
-        settle(c, who, mut desk.queue, key, result)
-        Metrics.set("controller_runtime_active_workers", who, desk.queue.active_count())
-        let _ = all.desk.send(move desk)
+        let state: ControllerState<K> = workers.state.recv() ?? empty_state(0)
+        state.queue.set_now(std.sys.Clock.now())
+        state.queue.done(key)
+        schedule_next(controller, metric_labels, mut state.queue, key, result)
+        Metrics.set("controller_runtime_active_workers", metric_labels, state.queue.active_count())
+        let _ = workers.state.send(move state)
     }
 }
 
-/// Waits for the bell, or until `until`.
-priv fn idle<K>(all: Workers<K>, until: u64) needs { std.tasks.Tasks, std.sys.Clock } {
+/// Waits until `wake` says there's something to do, or until `until`.
+priv fn wait_for_work<K>(workers: Workers<K>, until: u64) needs { std.tasks.Tasks, std.sys.Clock } {
     loop {
         let now = std.sys.Clock.now()
         if now >= until { return }
         // Wake at least once a second to notice cancellation, which doesn't wake a channel.
-        if all.bell.recv_timeout(std.num.min<u64>(until - now, 1_000_000_000)) is .Ok(_) { return }
+        if workers.wake.recv_timeout(std.num.min<u64>(until - now, 1_000_000_000)) is .Ok(_) { return }
         if cancelled() { return }
     }
 }
 
 /// The watch whose objects are in this slot of the shared cache.
-priv fn watched_at<K>(all: Workers<K>, slot: u64) -> Vec<Watch> {
-    let watches = watches_of(all.c)
+priv fn watches_in_slot<K>(workers: Workers<K>, slot: u64) -> Vec<Watch> {
+    let watches = watches_of(workers.controller)
     let out: Vec<Watch> = []
-    for i in 0..watches.len() { if all.slots.get_cloned(i) == .Some(.Some(slot)) { out.push(watches[i].clone()) } }
+    for i in 0..watches.len() { if workers.slots.get_cloned(i) == .Some(.Some(slot)) { out.push(watches[i].clone()) } }
     out
 }
 
-/// Takes in the news, then picks something to work on. If there's nothing, says when to look again.
-priv fn next_turn<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, who: str, now: u64) -> (Option<Request<K>>, u64) needs { Metrics } fails { kube.Error } {
-    let desk: Desk<K> = all.desk.recv() ?? empty_desk(0)
-    desk.queue.set_now(now)
-    // Reading the news only while holding the desk keeps it in order.
-    let bad: Option<kube.Error> = .None
-    while bad.is_none() {
-        let .Ok(item) = all.news.try_recv() else { break }
-        let heard: Result<(), kube.Error> = try hear(mut desk.store, all.cache, mut desk.queue, item, all.c.api.resource)
-        if heard is .Err(e) { bad = .Some(e.clone()) }
-        if item is .All { .. } { desk.listed = true }
+/// Handles the messages, then picks something to work on. If there's nothing, says when to look again.
+priv fn next_request<K: kube.Object + std.Clone + std.Portable>(workers: Workers<K>, metric_labels: str, now: u64) -> (Option<Request<K>>, u64) needs { Metrics } fails { kube.Error } {
+    let state: ControllerState<K> = workers.state.recv() ?? empty_state(0)
+    state.queue.set_now(now)
+    // Reading messages only while holding the state keeps them in order.
+    let failure: Option<kube.Error> = .None
+    while failure.is_none() {
+        let .Ok(item) = workers.messages.try_recv() else { break }
+        let heard: Result<(), kube.Error> = try handle_message(mut state.store, workers.cache, mut state.queue, item, workers.controller.api.resource)
+        if heard is .Err(err) { failure = .Some(err.clone()) }
+        if item is .All { .. } { state.listed = true }
     }
-    while bad.is_none() {
-        let .Ok(t) = all.told.try_recv() else { break }
-        for w in watched_at(all, t.slot) {
-            for key in take_in(all.cache, w.resource, t.seen, all.c.api.resource) { desk.queue.add(key) }
-            if w.to is .Everyone { for key in desk.store.keys() { desk.queue.add(key) } }
+    while failure.is_none() {
+        let .Ok(event) = workers.shared_events.try_recv() else { break }
+        for watch in watches_in_slot(workers, event.slot) {
+            for key in update(workers.cache, watch.resource, event.seen, workers.controller.api.resource) { state.queue.add(key) }
+            if watch.to is .Everyone { for key in state.store.keys() { state.queue.add(key) } }
         }
     }
-    let turn: (Option<Request<K>>, u64) = (.None, std.u64.MAX)
+    let next: (Option<Request<K>>, u64) = (.None, std.u64.MAX)
     // Until everything is listed, "not in the store" could mean "not seen yet", and acting on that
     // could delete what should stay.
-    if bad.is_none() && desk.listed && is_loaded(all.cache) {
-        if desk.queue.take(now) is .Some(key) {
+    if failure.is_none() && state.listed && is_loaded(workers.cache) {
+        if state.queue.take(now) is .Some(key) {
             let parts = key.split("/")
-            turn.0 = .Some(Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: desk.store.lookup(key) })
+            next.0 = .Some(Request { ns: parts[0].clone(), name: parts.get_cloned(1) ?? "", object: state.store.lookup(key) })
         }
-        turn.1 = desk.queue.next_due() ?? std.u64.MAX
-        Metrics.set("workqueue_depth", who, desk.queue.depth())
-        Metrics.set("controller_runtime_active_workers", who, desk.queue.active_count())
+        next.1 = state.queue.next_due() ?? std.u64.MAX
+        Metrics.set("workqueue_depth", metric_labels, state.queue.depth())
+        Metrics.set("controller_runtime_active_workers", metric_labels, state.queue.active_count())
     }
     // There's more to do, so wake another worker, who does the same.
-    let more = desk.queue.depth() > 0
-    let _ = all.desk.send(move desk)
-    if bad is .Some(e) { fail e.clone() }
-    if more && turn.0.is_some() { let _ = all.bell.try_send(true) }
-    turn
+    let more = state.queue.depth() > 0
+    let _ = workers.state.send(move state)
+    if failure is .Some(err) { fail err.clone() }
+    if more && next.0.is_some() { let _ = workers.wake.try_send(true) }
+    next
 }
 
 /// Decides when to look at `key` again.
-priv fn settle<K>(c: Controller<K>, who: str, mut queue: Queue, key: str, result: Result<Action, kube.Error>)
+priv fn schedule_next<K>(controller: Controller<K>, metric_labels: str, mut queue: Queue, key: str, result: Result<Action, kube.Error>)
     needs { Metrics, std.sys.Clock, std.sys.Random, std.Log } {
     let outcome = match result {
         .Ok(action) => if action is .RequeueAfter { .. } { "requeue_after" } else { "success" },
         .Err(_) => "error",
     }
-    Metrics.add("controller_runtime_reconcile_total", "$who,${label("result", outcome)}", 1)
+    Metrics.add("controller_runtime_reconcile_total", "$metric_labels,${label("result", outcome)}", 1)
     match result {
         .Ok(action) => {
             queue.succeeded(key)
             if action is .RequeueAfter { delay } { queue.add_at(key, std.sys.Clock.now() + std.num.max<i64>(delay.ns, 0).to_u64()) }
         },
-        .Err(e) => {
+        .Err(err) => {
             let n = queue.failed(key)
-            Metrics.add("controller_runtime_reconcile_errors_total", who, 1)
-            let wait = jittered(backoff_ms(n, c.max_backoff_ms))
-            std.Log.warn("${c.api.resource.kind} $key: ${e.describe()} (failure $n, next try in ${wait.ns / 1_000_000} ms)")
+            Metrics.add("controller_runtime_reconcile_errors_total", metric_labels, 1)
+            let wait = jittered(backoff_ms(n, controller.max_backoff_ms))
+            std.Log.warn("${controller.api.resource.kind} $key: ${err.describe()} (failure $n, next try in ${wait.ns / 1_000_000} ms)")
             queue.add_at(key, std.sys.Clock.now() + wait.ns.to_u64())
         },
     }
@@ -442,10 +442,10 @@ priv fn settle<K>(c: Controller<K>, who: str, mut queue: Queue, key: str, result
 /// The reference to put in an object that `owner` creates and controls. Deleting the owner then
 /// deletes the object.
 pub fn controller_reference<K: kube.Object + kube.Resource>(owner: K) -> kube.OwnerReference {
-    let m = owner.metadata()
-    let r: kube.ResourceType = kube.Resource.resource_type<K>()
+    let meta = owner.metadata()
+    let resource: kube.ResourceType = kube.Resource.resource_type<K>()
     kube.OwnerReference {
-        api_version: r.api_version(), kind: r.kind.clone(), name: m.name.clone(), uid: m.uid.clone(),
+        api_version: resource.api_version(), kind: resource.kind.clone(), name: meta.name.clone(), uid: meta.uid.clone(),
         controller: .Some(true), block_owner_deletion: .Some(true),
     }
 }

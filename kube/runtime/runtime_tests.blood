@@ -137,11 +137,11 @@ test "a new list brings back what has gone since the last" {
     let all: Map<str, kube.core.v1.ConfigMap> = Map.new()
     all.insert("d/a", config("a"))
     all.insert("d/b", config("b"))
-    hear(mut store, none, mut q, .All { objects: all.clone() }, maps)?
+    handle_message(mut store, none, mut q, .All { objects: all.clone() }, maps)?
     assert q.take(0).is_some() && q.take(0).is_some() && q.is_empty()
     for key in ["d/a", "d/b"] { q.done(key) }
     let _ = all.remove("d/a")
-    hear(mut store, none, mut q, .All { objects: all }, maps)?
+    handle_message(mut store, none, mut q, .All { objects: all }, maps)?
     assert q.take(0) == .Some("d/a") && q.take(0) == .Some("d/b") && q.is_empty() && store.len() == 1
 }
 
@@ -221,23 +221,23 @@ test "the cache follows links as objects come, change hands and go" {
     defer Cache.close(move cache)
     assert !is_loaded(cache)
     let first: Event<kube.Dynamic> = .Restarted([raw(secret("a", "d/x", "1")), raw(secret("b", "d/x", "1")), raw(secret("c", "", "1"))])
-    let _ = take_in(cache, secret_type(), first, maps)
+    let _ = update(cache, secret_type(), first, maps)
     assert is_loaded(cache)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["a", "b", "c"]
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["a", "b"]
     // One changes hands, which matters to both.
-    let touched = take_in(cache, secret_type(), .Applied(raw(secret("a", "d/y", "2"))), maps)
+    let touched = update(cache, secret_type(), .Applied(raw(secret("a", "d/y", "2"))), maps)
     assert touched.contains("d/x") && touched.contains("d/y")
     assert names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["b"] && names(cache.linked<kube.core.v1.Secret>("d", "y")?) == ["a"]
     let .Some(a) = cache.get<kube.core.v1.Secret>("d", "a")? else { assert false; return }
     assert a.type_ == .Some("2")
     // One goes.
-    assert take_in(cache, secret_type(), .Deleted(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
+    assert update(cache, secret_type(), .Deleted(raw(secret("b", "d/x", "1"))), maps) == ["d/x"]
     assert cache.get<kube.core.v1.Secret>("d", "b")?.is_none() && cache.linked<kube.core.v1.Secret>("d", "x")?.is_empty()
     // A new list drops whatever isn't in it.
-    let _ = take_in(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = update(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
     // The same list again changes nothing.
-    let _ = take_in(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
+    let _ = update(cache, secret_type(), .Restarted([raw(secret("c", "d/x", "1"))]), maps)
     assert names(cache.list<kube.core.v1.Secret>()?) == ["c"]
     assert cache.linked<kube.core.v1.Secret>("d", "y")?.is_empty() && names(cache.linked<kube.core.v1.Secret>("d", "x")?) == ["c"]
 }
@@ -439,7 +439,7 @@ test "workers share the work, never one object, and miss no change" {
     } }
     let again = seen.filter { x => x.name == "m0" }
     assert again[0].value == "" && again[1].value == "new"
-    // Nobody waited for anyone else's two seconds. News can take a second or so to arrive.
+    // Nobody waited for anyone else's two seconds. A message can take a second or so to arrive.
     for x in seen {
         if x.name < "m3" { assert x.ended <= 5_000 } else { assert x.began >= 10_000 && x.began <= 11_500 }
     }
@@ -543,7 +543,7 @@ test "a debounced key waits for more news, but never for long" {
     q.set_now(0)
     q.add("a")
     assert q.take(99 * ms).is_none() && q.next_due() == .Some(100 * ms)
-    // More news doesn't put it off.
+    // More changes don't put it off.
     q.set_now(90 * ms)
     q.add("a")
     assert q.take(100 * ms) == .Some("a")
@@ -554,7 +554,7 @@ test "a debounced key waits for more news, but never for long" {
     q.done("a")
     assert q.take(299 * ms).is_none() && q.take(300 * ms) == .Some("a")
     q.done("a")
-    // News still brings forward a retry that's far off, and puts off none that's near.
+    // A change still brings forward a retry that's far off, and puts off none that's near.
     q.add_at("b", 900 * ms)
     q.add_at("c", 210 * ms)
     q.add("b")

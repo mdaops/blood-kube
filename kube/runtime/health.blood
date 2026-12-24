@@ -5,13 +5,13 @@ namespace kube.runtime
 ///
 /// A copy that is waiting to lead counts as ready, or a rollout would wait for it for ever.
 pub layer HealthEndpoints: http.App needs { Metrics } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/healthz", 0)?
-        b.add(.Get, "/readyz", 1)?
-        b.add(.Get, "/metrics", 2)?
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.add(.Get, "/healthz", 0)?
+        builder.add(.Get, "/readyz", 1)?
+        builder.add(.Get, "/metrics", 2)?
     }
     fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(r) { return r }
+        if http.unmatched_response(req) is .Some(response) { return response }
         if req.route_id() != 2 { return http.Response.ok("ok") }
         http.Response { status: 200, content_type: "text/plain; version=0.0.4", headers: "", body: .Text(Metrics.text()) }
     }

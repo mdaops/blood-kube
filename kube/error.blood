@@ -26,8 +26,8 @@ pub fn Error.from_reply(code: u64, body: str) -> Error {
     .Api { code, reason: st.reason.clone(), message: st.message.clone() }
 }
 
-pub fn Error.describe(e: Error) -> str {
-    match e {
+pub fn Error.describe(error: Error) -> str {
+    match error {
         .Transport { detail } => "transport: ${detail}",
         .Api { code, reason, message } => "api ${code} ${reason}: ${message}",
         .Decode { detail } => "decode: ${detail}",
@@ -36,25 +36,25 @@ pub fn Error.describe(e: Error) -> str {
     }
 }
 
-priv fn Error.has_code(e: Error, want: u64) -> bool {
-    match e { .Api { code, .. } => code == want, _ => false }
+priv fn Error.has_code(error: Error, want: u64) -> bool {
+    match error { .Api { code, .. } => code == want, _ => false }
 }
 
-pub fn Error.is_not_found(e: Error) -> bool { e.has_code(404) }
+pub fn Error.is_not_found(error: Error) -> bool { error.has_code(404) }
 
 /// Someone else changed the object first, owns the field, or already created it.
-pub fn Error.is_conflict(e: Error) -> bool { e.has_code(409) }
+pub fn Error.is_conflict(error: Error) -> bool { error.has_code(409) }
 
-pub fn Error.is_already_exists(e: Error) -> bool {
-    match e { .Api { reason, .. } => reason == "AlreadyExists", _ => false }
+pub fn Error.is_already_exists(error: Error) -> bool {
+    match error { .Api { reason, .. } => reason == "AlreadyExists", _ => false }
 }
 
 /// The server no longer has this resource version: list again.
-pub fn Error.is_expired(e: Error) -> bool { e.has_code(410) }
+pub fn Error.is_expired(error: Error) -> bool { error.has_code(410) }
 
 /// Whether the same call could work later with nothing changed on our side.
-pub fn Error.is_retryable(e: Error) -> bool {
-    match e {
+pub fn Error.is_retryable(error: Error) -> bool {
+    match error {
         .Transport { .. } => true,
         .Api { code, .. } => code == 429 || code >= 500,
         _ => false,

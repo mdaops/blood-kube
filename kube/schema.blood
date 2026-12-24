@@ -69,86 +69,86 @@ pub struct SchemaDraft { doc: str, fields: Vec<str>, required: Vec<str> }
 pub fn schema_start(doc: str) -> SchemaDraft { SchemaDraft { doc: doc.clone(), fields: [], required: [] } }
 
 /// `extra` is a JSON object with more to say about the field, which wins over what the type says.
-pub fn schema_field<T: Schema>(d: SchemaDraft, name: str, required: bool, extra: str) -> SchemaDraft {
-    let next = d.clone()
+pub fn schema_field<T: Schema>(draft: SchemaDraft, name: str, required: bool, extra: str) -> SchemaDraft {
+    let next = draft.clone()
     let all = std.json.decode<std.json.Value>(Schema.schema<T>()) ?? std.json.Value.Null
     let more = std.json.decode<std.json.Value>(extra) ?? std.json.Value.Null
-    for key in keys_of(more) { if field_of(more, key) is .Some(v) { all = with(all, key, v) } }
+    for key in keys_of(more) { if field_of(more, key) is .Some(value) { all = with(all, key, value) } }
     next.fields.push("${std.json.encode(name)}:${all.encode()}")
     if required { next.required.push(std.json.encode(name)) }
     next
 }
 
-pub fn schema_end(d: SchemaDraft) -> str {
+pub fn schema_end(draft: SchemaDraft) -> str {
     let out = "{\"type\":\"object\""
-    if !d.doc.is_empty() { out.push(",\"description\":${std.json.encode(d.doc)}") }
-    if !d.required.is_empty() { out.push(",\"required\":[${std.text.join(d.required, ",")}]") }
-    "$out,\"properties\":{${std.text.join(d.fields, ",")}}}"
+    if !draft.doc.is_empty() { out.push(",\"description\":${std.json.encode(draft.doc)}") }
+    if !draft.required.is_empty() { out.push(",\"required\":[${std.text.join(draft.required, ",")}]") }
+    "$out,\"properties\":{${std.text.join(draft.fields, ",")}}}"
 }
 
-pub fn schema_value(d: SchemaDraft, name: str) -> SchemaDraft {
-    let next = d.clone()
+pub fn schema_value(draft: SchemaDraft, name: str) -> SchemaDraft {
+    let next = draft.clone()
     next.fields.push(std.json.encode(name))
     next
 }
 
-pub fn schema_choice(d: SchemaDraft) -> str { "{\"type\":\"string\",\"enum\":[${std.text.join(d.fields, ",")}]}" }
+pub fn schema_choice(draft: SchemaDraft) -> str { "{\"type\":\"string\",\"enum\":[${std.text.join(draft.fields, ",")}]}" }
 
-pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
-    try { build_schema(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+pub fn derive_schema(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_schema(schema)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
 }
 
-priv fn build_schema(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
-    let info = std.meta.def_info(s, s.target)
-    let b = std.meta.builder(s)
-    let start = std.meta.declared_use(s, "kube.schema_start")?
-    let field = std.meta.declared_use(s, "kube.schema_field")?
-    let value = std.meta.declared_use(s, "kube.schema_value")?
-    let doc = std.meta.str_lit(mut b, info.doc)
-    let draft = std.meta.fn_call(mut b, start, [std.meta.read_arg(doc)])
+priv fn build_schema(schema: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(schema, schema.target)
+    let builder = std.meta.builder(schema)
+    let start = std.meta.declared_use(schema, "kube.schema_start")?
+    let field = std.meta.declared_use(schema, "kube.schema_field")?
+    let value = std.meta.declared_use(schema, "kube.schema_value")?
+    let doc = std.meta.str_lit(mut builder, info.doc)
+    let draft = std.meta.fn_call(mut builder, start, [std.meta.read_arg(doc)])
     let end = match info.shape {
         std.meta.DefShape.Struct { linear: false, fields } => {
-            for f in fields {
-                let name = std.meta.attr_str(f.attrs, "rename", "")?
-                if name.is_empty() { name = f.name.clone() }
-                let optional = !(f.default is std.meta.Default.Required) || std.meta.instance_item(s, f.ty, "std.Option") is .Some(_)
+            for member in fields {
+                let name = std.meta.attr_str(member.attrs, "rename", "")?
+                if name.is_empty() { name = member.name.clone() }
+                let optional = !(member.default is std.meta.Default.Required) || std.meta.instance_item(schema, member.ty, "std.Option") is .Some(_)
                 let args: Vec<std.meta.CallArg> = [
-                    std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut b, name)),
-                    std.meta.read_arg(std.meta.bool_lit(mut b, !optional)), std.meta.read_arg(std.meta.str_lit(mut b, extras(f)?)),
+                    std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut builder, name)),
+                    std.meta.read_arg(std.meta.bool_lit(mut builder, !optional)), std.meta.read_arg(std.meta.str_lit(mut builder, extras(member)?)),
                 ]
-                draft = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: field, type_args: [f.ty], has_member: false, member: "", args })
+                draft = std.meta.push_expr(mut builder, std.meta.ExprNode.Call { callee: field, type_args: [member.ty], has_member: false, member: "", args })
             }
-            std.meta.declared_use(s, "kube.schema_end")?
+            std.meta.declared_use(schema, "kube.schema_end")?
         },
         std.meta.DefShape.Enum { linear: false, variants } => {
-            for v in variants {
-                if !v.fields.is_empty() { fail std.meta.Refused { field: v.name.clone(), reason: "`kube.Schema` only works for enums whose variants hold nothing" } }
-                let name = std.meta.attr_str(v.attrs, "rename", "")?
-                if name.is_empty() { name = v.name.clone() }
-                draft = std.meta.fn_call(mut b, value, [std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut b, name))])
+            for variant in variants {
+                if !variant.fields.is_empty() { fail std.meta.Refused { field: variant.name.clone(), reason: "`kube.Schema` only works for enums whose variants hold nothing" } }
+                let name = std.meta.attr_str(variant.attrs, "rename", "")?
+                if name.is_empty() { name = variant.name.clone() }
+                draft = std.meta.fn_call(mut builder, value, [std.meta.read_arg(draft), std.meta.read_arg(std.meta.str_lit(mut builder, name))])
             }
-            std.meta.declared_use(s, "kube.schema_choice")?
+            std.meta.declared_use(schema, "kube.schema_choice")?
         },
         _ => fail std.meta.Refused { field: "", reason: "`kube.Schema` works for structs and plain enums" },
     }
-    let body = std.meta.fn_call(mut b, end, [std.meta.read_arg(draft)])
-    std.meta.emit_one(b, "schema", std.meta.OverflowMode.Default, body)
+    let body = std.meta.fn_call(mut builder, end, [std.meta.read_arg(draft)])
+    std.meta.emit_one(builder, "schema", std.meta.OverflowMode.Default, body)
 }
 
 /// What a field's doc comment and attributes add to its type's schema.
-priv fn extras(f: std.meta.Field) -> str fails { std.meta.Refused } {
+priv fn extras(field: std.meta.Field) -> str fails { std.meta.Refused } {
     let out: Vec<str> = []
-    if !f.doc.is_empty() { out.push("\"description\":${std.json.encode(f.doc)}") }
-    if std.meta.has_attr(f.attrs, "min")? { out.push("\"minimum\":${std.meta.attr_int(f.attrs, "min", 0)?}") }
-    if std.meta.has_attr(f.attrs, "max")? { out.push("\"maximum\":${std.meta.attr_int(f.attrs, "max", 0)?}") }
-    let pattern = std.meta.attr_str(f.attrs, "pattern", "")?
+    if !field.doc.is_empty() { out.push("\"description\":${std.json.encode(field.doc)}") }
+    if std.meta.has_attr(field.attrs, "min")? { out.push("\"minimum\":${std.meta.attr_int(field.attrs, "min", 0)?}") }
+    if std.meta.has_attr(field.attrs, "max")? { out.push("\"maximum\":${std.meta.attr_int(field.attrs, "max", 0)?}") }
+    let pattern = std.meta.attr_str(field.attrs, "pattern", "")?
     if !pattern.is_empty() { out.push("\"pattern\":${std.json.encode(pattern)}") }
-    let default = std.meta.attr_str(f.attrs, "default", "")?
-    if !default.is_empty() { out.push("\"default\":${std.json.encode(default)}") } else if f.default is std.meta.Default.Literal { value } {
+    let default = std.meta.attr_str(field.attrs, "default", "")?
+    if !default.is_empty() { out.push("\"default\":${std.json.encode(default)}") } else if field.default is std.meta.Default.Literal { value } {
         if literal_json(value) is .Some(json) { out.push("\"default\":$json") }
     }
-    if std.meta.attr_bool(f.attrs, "immutable")? {
-        out.push("\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"${f.name} can't change\"}]")
+    if std.meta.attr_bool(field.attrs, "immutable")? {
+        out.push("\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"${field.name} can't change\"}]")
     }
     "{${std.text.join(out, ",")}}"
 }
@@ -202,15 +202,15 @@ pub fn crd_version<K: Resource + Schema>(stored: bool) -> CrdVersion {
 /// The CustomResourceDefinition for `K`, as JSON, which `kubectl apply -f` takes like YAML. A field
 /// called `status` gets a subresource of its own, as it should.
 pub fn crd<K: Resource + Schema>(options: CrdOptions) -> str {
-    let v: CrdVersion = crd_version<K>(true)
-    v.columns = options.columns.clone()
-    write_crd([v], options.short_names, .None)
+    let version: CrdVersion = crd_version<K>(true)
+    version.columns = options.columns.clone()
+    write_crd([version], options.short_names, .None)
 }
 
 /// The same for a type with several versions, newest first. `converter` is needed unless they differ
 /// in nothing but their name.
 pub fn crd_with(versions: Vec<CrdVersion>, short_names: Vec<str>, converter: Option<Converter>) -> str fails { Error } {
-    if versions.filter({ v => v.stored }).len() != 1 { fail .Invalid { detail: "exactly one version has to be the stored one" } }
+    if versions.filter({ version => version.stored }).len() != 1 { fail .Invalid { detail: "exactly one version has to be the stored one" } }
     for i in 0..versions.len() {
         let (a, b) = (versions[i].resource.clone(), versions[0].resource.clone())
         if a.group != b.group || a.kind != b.kind || a.plural != b.plural || a.scope != b.scope {
@@ -222,32 +222,32 @@ pub fn crd_with(versions: Vec<CrdVersion>, short_names: Vec<str>, converter: Opt
 }
 
 priv fn write_crd(versions: Vec<CrdVersion>, short_names: Vec<str>, converter: Option<Converter>) -> str {
-    let r = versions[0].resource.clone()
+    let resource = versions[0].resource.clone()
     let short = if short_names.is_empty() { "" } else { ",\"shortNames\":${std.json.encode(short_names)}" }
-    let text = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":\"${r.plural}.${r.group}\"}"
-    text.push(",\"spec\":{\"group\":\"${r.group}\",\"scope\":\"${if r.scope == .Cluster { "Cluster" } else { "Namespaced" }}\"")
-    text.push(",\"names\":{\"kind\":\"${r.kind}\",\"plural\":\"${r.plural}\",\"singular\":\"${std.text.ascii_lower_str(r.kind)}\"$short}")
-    if converter is .Some(c) {
-        let ca = if c.authority.is_empty() { "" } else { ",\"caBundle\":\"${std.enc.base64_str(c.authority, .Standard)}\"" }
-        let service = "{\"namespace\":${std.json.encode(c.ns)},\"name\":${std.json.encode(c.service)},\"path\":${std.json.encode(c.path)}}"
+    let text = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"CustomResourceDefinition\",\"metadata\":{\"name\":\"${resource.plural}.${resource.group}\"}"
+    text.push(",\"spec\":{\"group\":\"${resource.group}\",\"scope\":\"${if resource.scope == .Cluster { "Cluster" } else { "Namespaced" }}\"")
+    text.push(",\"names\":{\"kind\":\"${resource.kind}\",\"plural\":\"${resource.plural}\",\"singular\":\"${std.text.ascii_lower_str(resource.kind)}\"$short}")
+    if converter is .Some(webhook) {
+        let ca = if webhook.authority.is_empty() { "" } else { ",\"caBundle\":\"${std.enc.base64_str(webhook.authority, .Standard)}\"" }
+        let service = "{\"namespace\":${std.json.encode(webhook.ns)},\"name\":${std.json.encode(webhook.service)},\"path\":${std.json.encode(webhook.path)}}"
         text.push(",\"conversion\":{\"strategy\":\"Webhook\",\"webhook\":{\"conversionReviewVersions\":[\"v1\"],\"clientConfig\":{\"service\":$service$ca}}}")
     }
     let all: Vec<str> = []
-    for v in versions { all.push(write_version(v)) }
+    for version in versions { all.push(write_version(version)) }
     text.push(",\"versions\":[${std.text.join(all, ",")}]}}")
     std.json.format_pretty(text) ?? text
 }
 
-priv fn write_version(v: CrdVersion) -> str {
-    let parsed = std.json.decode<std.json.Value>(v.schema) ?? std.json.Value.Null
+priv fn write_version(version: CrdVersion) -> str {
+    let parsed = std.json.decode<std.json.Value>(version.schema) ?? std.json.Value.Null
     let columns: Vec<str> = []
-    for c in v.columns { columns.push("{\"name\":${std.json.encode(c.0)},\"type\":${std.json.encode(c.1)},\"jsonPath\":${std.json.encode(c.2)}}") }
+    for column in version.columns { columns.push("{\"name\":${std.json.encode(column.0)},\"type\":${std.json.encode(column.1)},\"jsonPath\":${std.json.encode(column.2)}}") }
     // Columns of our own replace the age that Kubernetes would add.
     if !columns.is_empty() { columns.push("{\"name\":\"Age\",\"type\":\"date\",\"jsonPath\":\".metadata.creationTimestamp\"}") }
-    let text = "{\"name\":\"${v.resource.version}\",\"served\":${v.served},\"storage\":${v.stored}"
+    let text = "{\"name\":\"${version.resource.version}\",\"served\":${version.served},\"storage\":${version.stored}"
     if at(parsed, "properties", "status").is_some() { text.push(",\"subresources\":{\"status\":{}}") }
     if !columns.is_empty() { text.push(",\"additionalPrinterColumns\":[${std.text.join(columns, ",")}]") }
-    "$text,\"schema\":{\"openAPIV3Schema\":${v.schema}}}"
+    "$text,\"schema\":{\"openAPIV3Schema\":${version.schema}}}"
 }
 
 /// An object of one version as another, for `Admission.convert`. `turn` needs to deal with everything but
@@ -256,9 +256,9 @@ priv fn write_version(v: CrdVersion) -> str {
 /// Converting there and back must give the same object. If one version can't hold something, keep it in
 /// an annotation.
 pub fn converted<A: Object + std.Json, B: Object + Resource + std.Json>(object: Dynamic, turn: |A| -> B) -> Dynamic fails { Error } {
-    let a: A = object.read<A>()?
-    let b = turn(a)
-    let body = decode<std.json.Value>(to_body(b, Resource.resource_type<B>())?)?
+    let before: A = object.read<A>()?
+    let after = turn(before)
+    let body = decode<std.json.Value>(to_body(after, Resource.resource_type<B>())?)?
     let whole = field_of(object.value()?, "metadata") ?? empty_object()
     let kept = whole.clone()
     for key in ["labels", "annotations"] {
@@ -288,37 +288,37 @@ pub fn schema_fits<K: Schema + std.Json>(example: K) fails { Error } {
 }
 
 /// Every field of `v` that has a default in the schema, and that default.
-priv fn list_defaults(schema: std.json.Value, v: std.json.Value, path: Vec<str>, mut out: Vec<(Vec<str>, std.json.Value)>) {
+priv fn list_defaults(schema: std.json.Value, node: std.json.Value, path: Vec<str>, mut out: Vec<(Vec<str>, std.json.Value)>) {
     let .Some(props) = field_of(schema, "properties") else { return }
-    for key in keys_of(v) {
+    for key in keys_of(node) {
         let .Some(of) = field_of(props, key) else { continue }
         let here = path.clone()
         here.push(key.clone())
         if field_of(of, "default") is .Some(value) { out.push((here.clone(), value)) }
-        list_defaults(of, field_of(v, key) ?? .Null, here, mut out)
+        list_defaults(of, field_of(node, key) ?? .Null, here, mut out)
     }
 }
 
-priv fn without_path(v: std.json.Value, path: Vec<str>, at: u64) -> std.json.Value {
+priv fn without_path(value: std.json.Value, path: Vec<str>, at: u64) -> std.json.Value {
     let key = path[at].clone()
-    if at + 1 == path.len() { return without(v, key) }
-    with(v, key, without_path(field_of(v, key) ?? .Null, path, at + 1))
+    if at + 1 == path.len() { return without(value, key) }
+    with(value, key, without_path(field_of(value, key) ?? .Null, path, at + 1))
 }
 
-priv fn fits(schema: std.json.Value, v: std.json.Value, path: str) fails { Error } {
-    if v is .List { items } {
+priv fn fits(schema: std.json.Value, value: std.json.Value, path: str) fails { Error } {
+    if value is .List { items } {
         let of = field_of(schema, "items") ?? std.json.Value.Null
         for i in 0..items.len() { fits(of, items.get(i), path)? }
         return
     }
-    if !v.is_object() { return }
+    if !value.is_object() { return }
     let props = field_of(schema, "properties")
     let extra = field_of(schema, "additionalProperties")
     // One that takes anything, or that the server knows itself.
     if props.is_none() && extra.is_none() { return }
-    for key in keys_of(v) {
-        let known: Option<std.json.Value> = if props is .Some(p) { field_of(p, key) } else { extra.clone() }
+    for key in keys_of(value) {
+        let known: Option<std.json.Value> = if props is .Some(properties) { field_of(properties, key) } else { extra.clone() }
         let .Some(of) = known else { fail .Invalid { detail: "the schema has no $path.$key: does @kube.Schema(rename: ...) match the JSON name?" } }
-        fits(of, field_of(v, key) ?? .Null, "$path.$key")?
+        fits(of, field_of(value, key) ?? .Null, "$path.$key")?
     }
 }

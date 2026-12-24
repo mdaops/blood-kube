@@ -25,16 +25,16 @@ pub fn watcher<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector
     loop {
         let before = version.clone()
         let wait: u64 = try {
-            follow_once(api, selector, mut version, on_event)?
+            list_and_watch(api, selector, mut version, on_event)?
             1_000
         } catch {
-            e => {
+            err => {
                 // Being told to stop isn't a problem worth logging.
                 if cancelled() { return }
-                if !synced && version.is_empty() && !e.is_retryable() { fail e }
+                if !synced && version.is_empty() && !err.is_retryable() { fail err }
                 failures = if version == before { failures + 1 } else { 1 }
-                std.Log.warn("watching ${api.resource.plural}: ${e.describe()}")
-                if e.is_expired() { version = "" }
+                std.Log.warn("watching ${api.resource.plural}: ${err.describe()}")
+                if err.is_expired() { version = "" }
                 backoff_ms(failures, 30_000)
             },
         }
@@ -44,7 +44,7 @@ pub fn watcher<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector
     }
 }
 
-priv fn follow_once<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, mut version: str, on_event: |Event<K>| -> ())
+priv fn list_and_watch<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, selector: Selector, mut version: str, on_event: |Event<K>| -> ())
     needs { kube.Server, std.tasks.Tasks } fails { kube.Error } {
     if version.is_empty() {
         let list = api.list_all(kube.ListOptions { label_selector: selector.labels.clone(), field_selector: selector.fields.clone(), ..std.Default.default() })?
@@ -52,9 +52,9 @@ priv fn follow_once<K: kube.Object + std.Json + std.Clone>(api: kube.Api<K>, sel
         on_event(.Restarted(move list.items))
     }
     let options = kube.WatchOptions { resource_version: version.clone(), label_selector: selector.labels.clone(), field_selector: selector.fields.clone() }
-    let _ = api.watch(options) { e =>
+    let _ = api.watch(options) { event =>
         // Move on only after the callback has the object, so nothing is skipped.
-        match e {
+        match event {
             .Added { object } | .Modified { object } => {
                 on_event(.Applied(object.clone()))
                 version = object.metadata().resource_version.clone()
