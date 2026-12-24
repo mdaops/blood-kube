@@ -56,6 +56,7 @@ spec: {host: shop.example, replicas: 3}
 Y
 eventually "a new Site becomes ready" true ready
 eventually "kubectl shows its columns" "shop shop.example true" sh -c "kubectl -n $ns get site shop --no-headers | awk '{print \$1, \$2, \$3}'"
+eventually "a default is filled in" 1 sh -c "printf 'apiVersion: example.com/v1\nkind: Site\nmetadata: {name: plain}\nspec: {host: plain.example}\n' | kubectl -n $ns create --dry-run=server -o jsonpath={.spec.replicas} -f -"
 eventually "and explains its fields" 1 sh -c 'kubectl explain site.spec.replicas | grep -c "How many pods to run"'
 if k patch site shop --type=merge -p '{"spec":{"replicas":-1}}' >/dev/null 2>&1; then echo "FAIL  it took -1 replicas"; exit 1; fi
 echo "ok    a value out of range is refused"

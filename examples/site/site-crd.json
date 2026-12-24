@@ -63,7 +63,8 @@
                     "type": "integer",
                     "format": "int64",
                     "description": "How many pods to run.",
-                    "minimum": 0
+                    "minimum": 0,
+                    "default": 1
                   }
                 }
               },

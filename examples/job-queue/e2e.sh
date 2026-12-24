@@ -75,7 +75,7 @@ until job a 100m 3600 | k apply -f - >/dev/null 2>"$dir/why"; do i=$((i + 1)); [
 { job b 100m 3600; job c 100m 3600; job large 200m 3600; } | k apply -f - >/dev/null
 eventually "two Jobs fit" "a b" running
 eventually "and their pods run" 2 sh -c "kubectl -n $ns get pods --field-selector=status.phase=Running -o name | wc -l"
-eventually "kubectl shows the queue" "small 2 2" sh -c "kubectl get cq small --no-headers | awk '{print \$1, \$2, \$3}'"
+eventually "kubectl shows the queue" "small BestEffortFIFO 2 2" sh -c "kubectl get cq small --no-headers | awk '{print \$1, \$2, \$3, \$4}'"
 job urgent 100m 5 9 | k apply -f - >/dev/null
 k delete job a >/dev/null
 eventually "the urgent one goes first" "b urgent" running

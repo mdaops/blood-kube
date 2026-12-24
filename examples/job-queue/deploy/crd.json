@@ -25,6 +25,11 @@
         },
         "additionalPrinterColumns": [
           {
+            "name": "Strategy",
+            "type": "string",
+            "jsonPath": ".spec.queueingStrategy"
+          },
+          {
             "name": "Pending",
             "type": "integer",
             "jsonPath": ".status.pendingWorkloads"
@@ -80,7 +85,8 @@
                       "BestEffortFIFO",
                       "StrictFIFO"
                     ],
-                    "description": "What happens to the Jobs behind one that doesn't fit."
+                    "description": "What happens to the Jobs behind one that doesn't fit.",
+                    "default": "BestEffortFIFO"
                   }
                 }
               },
@@ -130,11 +136,13 @@
                   },
                   "pendingWorkloads": {
                     "type": "integer",
-                    "format": "int64"
+                    "format": "int64",
+                    "default": 0
                   },
                   "admittedWorkloads": {
                     "type": "integer",
-                    "format": "int64"
+                    "format": "int64",
+                    "default": 0
                   }
                 }
               }

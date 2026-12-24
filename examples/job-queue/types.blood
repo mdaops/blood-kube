@@ -21,7 +21,7 @@ pub struct ClusterQueueSpec {
     /// isn't listed never starts.
     @std.Json(rename: "nominalQuota") @kube.Schema(rename: "nominalQuota") pub nominal_quota: Map<str, kube.Quantity>,
     /// What happens to the Jobs behind one that doesn't fit.
-    @std.Json(rename: "queueingStrategy") @kube.Schema(rename: "queueingStrategy") pub queueing_strategy: QueueingStrategy = .BestEffortFIFO,
+    @std.Json(rename: "queueingStrategy") @kube.Schema(rename: "queueingStrategy", default: "BestEffortFIFO") pub queueing_strategy: QueueingStrategy = .BestEffortFIFO,
 }
 
 /// `BestEffortFIFO` lets those that fit go ahead, so a large Job can wait for a long time. `StrictFIFO`
@@ -59,6 +59,6 @@ impl kube.Resource for ClusterQueue {
 pub fn cluster_queue_crd() -> str {
     kube.crd<ClusterQueue>(kube.CrdOptions {
         short_names: ["cq"],
-        columns: [("Pending", "integer", ".status.pendingWorkloads"), ("Admitted", "integer", ".status.admittedWorkloads")],
+        columns: [("Strategy", "string", ".spec.queueingStrategy"), ("Pending", "integer", ".status.pendingWorkloads"), ("Admitted", "integer", ".status.admittedWorkloads")],
     })
 }
