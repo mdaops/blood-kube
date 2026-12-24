@@ -48,6 +48,9 @@ pub struct Controller<K> {
     pub watches: Vec<Watch> = [],
     /// What its metrics are labelled with. Empty means the kind in lowercase, as in Go.
     pub name: str = "",
+    /// Waits this long after a change for more of them, and then reconciles once. Worth setting when many
+    /// linked objects change together. Never waits longer, however many more there are, unlike kube-rs's.
+    pub debounce_ms: u64 = 0,
     /// The longest wait between retries of an object that keeps failing.
     pub max_backoff_ms: u64 = 300_000,
 }
@@ -95,7 +98,7 @@ pub struct Workers<K> {
 
 priv struct Desk<K> { store: Map<str, K>, queue: Queue, listed: bool }
 
-priv fn empty_desk<K>() -> Desk<K> { Desk { store: Map.new(), queue: Queue.new(), listed: false } }
+priv fn empty_desk<K>(debounce_ms: u64) -> Desk<K> { Desk { store: Map.new(), queue: Queue.debounced(debounce_ms), listed: false } }
 
 pub fn Workers.open<K: std.Clone + std.Portable>(c: Controller<K>) -> Workers<K> fails { kube.Error } { open_with(c, new_cache(watches_of(c))?, []) }
 
@@ -115,7 +118,7 @@ pub fn Workers.open_sharing<K: std.Clone + std.Portable>(c: Controller<K>, share
 
 priv fn open_with<K: std.Clone + std.Portable>(c: Controller<K>, move cache: Cache, slots: Vec<Option<u64>>) -> Workers<K> {
     let desk: std.sync.Channel<Desk<K>> = std.sync.Channel.new(1)
-    let _ = desk.send(empty_desk())
+    let _ = desk.send(empty_desk(c.debounce_ms))
     Workers { c: c.clone(), cache: move cache, news: std.sync.Channel.unbounded(), told: std.sync.Channel.unbounded(), slots: slots.clone(), bell: std.sync.Channel.new(1), desk: move desk }
 }
 
@@ -346,7 +349,8 @@ priv fn work_on<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, reco
         let result = reconcile(req, all.cache)
         Metrics.observe("controller_runtime_reconcile_time_seconds", who, std.time.Duration { ns: (std.sys.Clock.now() - now).to_i64() })
         let key = key_of(req.ns, req.name)
-        let desk: Desk<K> = all.desk.recv() ?? empty_desk()
+        let desk: Desk<K> = all.desk.recv() ?? empty_desk(0)
+        desk.queue.set_now(std.sys.Clock.now())
         desk.queue.done(key)
         settle(c, who, mut desk.queue, key, result)
         Metrics.set("controller_runtime_active_workers", who, desk.queue.active_count())
@@ -375,7 +379,8 @@ priv fn watched_at<K>(all: Workers<K>, slot: u64) -> Vec<Watch> {
 
 /// Takes in the news, then picks something to work on. If there's nothing, says when to look again.
 priv fn next_turn<K: kube.Object + std.Clone + std.Portable>(all: Workers<K>, who: str, now: u64) -> (Option<Request<K>>, u64) needs { Metrics } fails { kube.Error } {
-    let desk: Desk<K> = all.desk.recv() ?? empty_desk()
+    let desk: Desk<K> = all.desk.recv() ?? empty_desk(0)
+    desk.queue.set_now(now)
     // Reading the news only while holding the desk keeps it in order.
     let bad: Option<kube.Error> = .None
     while bad.is_none() {
