@@ -12,39 +12,97 @@ pub struct Workload {
     /// What all its pods request together. `.None` if that can't be worked out, and then it never starts.
     pub requests: Option<Map<str, kube.Quantity>>,
     pub suspended: bool,
+    /// Whether any of its pods are left.
+    pub active: bool,
+    /// How many times it has been stopped to make room.
+    pub evictions: i64,
     /// Whether it has succeeded or failed for good.
     pub finished: bool,
+    /// Any change to the Job makes this another.
+    pub resource_version: str,
 }
 
 /// The reservations there should be, given those there are and the queue's Jobs.
 ///
 /// A Job keeps its reservation until it finishes or goes. What's left over goes to waiting Jobs, by
-/// priority and then age.
+/// priority and then age. If one doesn't fit and the queue allows preemption, it can mark less important
+/// ones as evicted. Their room is held for it, and it gets a reservation once they have stopped.
 pub fn reserve(spec: ClusterQueueSpec, reservations: Vec<Reservation>, workloads: Vec<Workload>) -> Vec<Reservation> {
-    let unfinished: Map<str, bool> = Map.new()
-    for workload in workloads { if !workload.finished { unfinished.insert(workload.uid.clone(), true) } }
+    let unfinished: Map<str, Workload> = Map.new()
+    for workload in workloads { if !workload.finished { unfinished.insert(workload.uid.clone(), workload.clone()) } }
     let kept: Vec<Reservation> = []
     let reserved: Map<str, bool> = Map.new()
     let free = spec.nominal_quota.clone()
+    // What will be free once the evicted have stopped, less what's held for others.
+    let free_later = spec.nominal_quota.clone()
     for reservation in reservations {
-        if !unfinished.contains(reservation.uid) { continue }
+        let .Some(workload) = unfinished.lookup(reservation.uid) else { continue }
+        if reservation.evicted && has_stopped(workload, reservation) { continue }
         // The quota may have been lowered since, so this can go below zero.
         free = remaining(free, reservation.requests)
         reserved.insert(reservation.uid.clone(), true)
-        kept.push(reservation.clone())
+        let still = reservation.clone()
+        if !still.evicted {
+            free_later = remaining(free_later, still.requests)
+            // It was made from an old view of the Job.
+            still.evictions = std.num.max<i64>(still.evictions, workload.evictions)
+        }
+        kept.push(still)
     }
     let pending = workloads.filter { workload => !workload.finished && !reserved.contains(workload.uid) }
     pending.sort_by { a, b => before(a, b) }
     for workload in pending {
         let requests = workload.requests.clone() ?? Map.new()
-        if workload.requests.is_none() || !fits(requests, free) {
-            if spec.queueing_strategy == .StrictFIFO { break }
-            continue
+        if workload.requests.is_some() {
+            if !fits(requests, free_later) && spec.preemption.within_cluster_queue == .LowerPriority {
+                for i in find_victims(workload.priority, requests, free_later, kept, unfinished) {
+                    kept[i].evicted = true
+                    free_later = returned(free_later, kept[i].requests)
+                }
+            }
+            if fits(requests, free_later) {
+                free_later = remaining(free_later, requests)
+                if fits(requests, free) {
+                    free = remaining(free, requests)
+                    kept.push(Reservation { ns: workload.ns.clone(), name: workload.name.clone(), uid: workload.uid.clone(), requests, evictions: workload.evictions })
+                    continue
+                }
+            }
         }
-        free = remaining(free, requests)
-        kept.push(Reservation { ns: workload.ns.clone(), name: workload.name.clone(), uid: workload.uid.clone(), requests })
+        if spec.queueing_strategy == .StrictFIFO { break }
     }
     kept
+}
+
+/// Whether an evicted Job has stopped for good. The count has to have gone up too, because until then a
+/// request to start it may still be on its way.
+priv fn has_stopped(workload: Workload, reservation: Reservation) -> bool { workload.evictions > reservation.evictions && workload.suspended && !workload.active }
+
+/// Which reservations to evict so that `requests` fits: the least important first, then the newest, and no
+/// more than it takes. None if even all of them aren't enough.
+priv fn find_victims(priority: u64, requests: Map<str, kube.Quantity>, free: Map<str, kube.Quantity>, reservations: Vec<Reservation>, workloads: Map<str, Workload>) -> Vec<u64> {
+    let candidates: Vec<(Workload, u64)> = []
+    for i in 0..reservations.len() {
+        let .Some(workload) = workloads.lookup(reservations[i].uid) else { continue }
+        if !reservations[i].evicted && workload.priority < priority { candidates.push((workload, i)) }
+    }
+    candidates.sort_by { a, b => before(b.0, a.0) }
+    let victims: Vec<u64> = []
+    let left = free.clone()
+    for candidate in candidates {
+        if fits(requests, left) { break }
+        left = returned(left, reservations[candidate.1].requests)
+        victims.push(candidate.1)
+    }
+    if !fits(requests, left) { return [] }
+    // One that was picked early may not be needed after all. Spare the most important of those.
+    let needed: Vec<u64> = []
+    for k in 0..victims.len() {
+        let i = victims[victims.len() - 1 - k]
+        let without = remaining(left, reservations[i].requests)
+        if fits(requests, without) { left = without } else { needed.push(i) }
+    }
+    needed
 }
 
 priv fn before(a: Workload, b: Workload) -> std.Ordering {
@@ -63,12 +121,18 @@ pub fn fits(requests: Map<str, kube.Quantity>, free: Map<str, kube.Quantity>) ->
     true
 }
 
-/// `free` without `requests`. If a sum is too large to work out, nothing is left.
-priv fn remaining(free: Map<str, kube.Quantity>, requests: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> {
+/// `free` without `requests`.
+priv fn remaining(free: Map<str, kube.Quantity>, requests: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> { free_plus(free, requests, -1) }
+
+/// `free` with `requests` given back.
+priv fn returned(free: Map<str, kube.Quantity>, requests: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> { free_plus(free, requests, 1) }
+
+/// If a sum is too large to work out, nothing is left.
+priv fn free_plus(free: Map<str, kube.Quantity>, requests: Map<str, kube.Quantity>, times: i64) -> Map<str, kube.Quantity> {
     let left = free.clone()
     for resource in free.keys_view() {
         let (total, used) = (free.lookup(resource) ?? kube.Quantity.zero(), requests.lookup(resource) ?? kube.Quantity.zero())
-        let after = try { total.add(used.times(-1)?)? } catch { _ => kube.Quantity.zero() }
+        let after = try { total.add(used.times(times)?)? } catch { _ => kube.Quantity.zero() }
         left.insert(resource.clone(), after)
     }
     left
@@ -80,8 +144,21 @@ pub fn workload_of(job: kube.batch.v1.Job) -> Workload {
         priority: std.num.parse_u64(job.metadata.labels.lookup(PRIORITY_LABEL) ?? "0") ?? 0,
         created: job.metadata.creation_timestamp.clone() ?? "",
         requests: try { Option<Map<str, kube.Quantity>>.Some(job_requests(job)?) } catch { _ => Option<Map<str, kube.Quantity>>.None },
-        suspended: is_suspended(job), finished: is_finished(job),
+        suspended: is_suspended(job), active: is_active(job), evictions: evictions_of(job), finished: is_finished(job),
+        resource_version: job.metadata.resource_version.clone(),
     }
+}
+
+/// Whether it has pods, or some that are still stopping.
+priv fn is_active(job: kube.batch.v1.Job) -> bool {
+    let .Some(status) = job.status else { return false }
+    (status.active ?? 0) > 0 || (status.terminating ?? 0) > 0
+}
+
+/// 0 for anything that the operator wouldn't have written.
+pub fn evictions_of(job: kube.batch.v1.Job) -> i64 {
+    let count = std.num.parse_u64(job.metadata.annotations.lookup(EVICTIONS_ANNOTATION) ?? "0") ?? 0
+    if count > 1_000_000_000 { 0 } else { count.to_i64() }
 }
 
 pub fn is_suspended(job: kube.batch.v1.Job) -> bool { job.spec.suspend ?? false }

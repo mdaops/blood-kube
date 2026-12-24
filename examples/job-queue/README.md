@@ -9,6 +9,7 @@ kind: ClusterQueue
 metadata: {name: gpu}
 spec:
   nominalQuota: {cpu: 16, nvidia.com/gpu: 2}
+  preemption: {withinClusterQueue: LowerPriority}     # optional: stop less important Jobs. Never without it
 ---
 apiVersion: batch/v1
 kind: Job
@@ -26,7 +27,10 @@ Kubernetes' own Job controller.
 - A Job that requests something the queue has no quota for never starts, and you get a warning when you create it.
 - By default, smaller Jobs may overtake one that doesn't fit yet, so a large one can wait for a long time.
   `queueingStrategy: StrictFIFO` makes them wait behind it.
-- A running Job is never stopped for a more urgent one, nor when the quota is lowered.
+- With `withinClusterQueue: LowerPriority`, a Job that doesn't fit stops running ones with a lower priority: the least
+  important first, then the newest, and no more than it takes. They get a `Preempted` event and wait for their turn
+  again. Their pods are deleted, so what they were doing starts from the beginning.
+- By default a running Job is never stopped for another. Nor is it when the quota is lowered.
 - One that's started by hand is suspended again. For a moment, more can run than the quota allows.
 - Only requests count, not what's really used. The pods of a deleted Job can take a while to go, and don't count.
 
@@ -39,9 +43,13 @@ keeps a list of reservations in the queue's status:
    since it was read, and then the operator starts again.
 2. Only then does it start the Jobs.
 
+To stop one Job for another, it first marks its reservation as evicted. Then it suspends the Job, and counts that in an
+annotation. The room only goes to the other once Kubernetes says that none of the first one's pods are left. A request to
+start or stop a Job is refused if the Job has changed since, so one that arrives late can't start it again.
+
 It can crash anywhere in between, or have a second copy that also thinks it leads.
 [`scheduler_proof_tests.blood`](scheduler_proof_tests.blood) proves it, with either three Jobs and one operator or two of
-each, by going through every state a model can reach. The model uses the real [`reserve`](scheduler.blood).
+each, with and without preemption, by going through every state a model can reach. The model uses the real [`reserve`](scheduler.blood).
 
 The first design was wrong, and a test with a random schedule found out. The queue and the Jobs are watched separately,
 so an operator can see a reservation for a Job before it sees the Job. It took the Job for deleted, and gave its room

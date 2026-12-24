@@ -20,6 +20,8 @@ priv fn suspend_new_job(req: kube.runtime.AdmissionRequest) -> kube.runtime.Admi
     let job: kube.batch.v1.Job = req.read<kube.batch.v1.Job>()?
     if !job.metadata.labels.contains(QUEUE_NAME_LABEL) { return .Allowed }
     job.spec.suspend = .Some(true)
+    // One that's copied from another Job starts counting afresh.
+    let _ = job.metadata.annotations.remove(EVICTIONS_ANNOTATION)
     req.patched(job)?
 }
 
@@ -28,6 +30,9 @@ priv fn validate_job(req: kube.runtime.AdmissionRequest) -> kube.runtime.Admissi
     let job: kube.batch.v1.Job = req.read<kube.batch.v1.Job>()?
     if req.old_object is .Some(object) {
         let old_job: kube.batch.v1.Job = object.read<kube.batch.v1.Job>()?
+        // The operator counts on it, and only ever adds one.
+        let more = evictions_of(job) - evictions_of(old_job)
+        if more != 0 && more != 1 { return .Denied("the annotation $EVICTIONS_ANNOTATION is the operator's") }
         let (old_name, name) = (old_job.metadata.labels.lookup(QUEUE_NAME_LABEL), job.metadata.labels.lookup(QUEUE_NAME_LABEL))
         // It would keep running while its queue gives its room to another.
         if old_name != name && !is_suspended(old_job) && !is_finished(old_job) { return .Denied("a Job can't change its queue while it runs: suspend it first") }
