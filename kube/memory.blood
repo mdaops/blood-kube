@@ -419,7 +419,8 @@ priv fn conflict(t: Target) -> Reply {
 /// Whether `body` was read at an older version than `old`.
 priv fn stale(old: std.json.Value, body: std.json.Value) -> bool {
     let read = text_at(body, "metadata", "resourceVersion")
-    !read.is_empty() && read != text_at(old, "metadata", "resourceVersion")
+    let uid = text_at(body, "metadata", "uid")
+    (!read.is_empty() && read != text_at(old, "metadata", "resourceVersion")) || (!uid.is_empty() && uid != text_at(old, "metadata", "uid"))
 }
 
 /// The main URL can't write status, and `/status` can't write anything else.

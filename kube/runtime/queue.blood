@@ -11,9 +11,18 @@ pub struct Queue {
     priv failures: Map<str, u64>,
     /// The keys being worked on, and whether something changed since.
     priv active: Map<str, bool>,
+    /// How long news waits for more, and what time it is.
+    priv debounce_ns: u64,
+    priv now: u64,
 }
 
-pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new(), active: Map.new() } }
+pub fn Queue.new() -> Queue { Queue { ready: [], later: Map.new(), failures: Map.new(), active: Map.new(), debounce_ns: 0, now: 0 } }
+
+/// Holds news back for up to `debounce_ms`, so that a burst of it means one look and not many.
+pub fn Queue.debounced(debounce_ms: u64) -> Queue { Queue { debounce_ns: debounce_ms * 1_000_000, ..Queue.new() } }
+
+/// Says what time it is, for a queue that's debounced.
+pub fn Queue.set_now(mut q: Queue, now: u64) { q.now = now }
 
 /// Work on `key` as soon as possible. Something changed, so any wait is over.
 pub fn Queue.add(mut q: Queue, key: str) {
@@ -21,6 +30,8 @@ pub fn Queue.add(mut q: Queue, key: str) {
         q.active.insert(key.clone(), true)
         return
     }
+    // The first news sets the time. More doesn't put it off, or a busy object would never have its turn.
+    if q.debounce_ns > 0 { q.add_at(key, q.now + q.debounce_ns); return }
     let _ = q.later.remove(key)
     if !q.ready.contains(key) { q.ready.push(key.clone()) }
 }
@@ -36,7 +47,10 @@ pub fn Queue.add_at(mut q: Queue, key: str, due: u64) {
 pub fn Queue.take(mut q: Queue, now: u64) -> Option<str> {
     let due: Vec<str> = []
     for key in q.later.keys_view() { if (q.later.lookup(key) ?? 0) <= now { due.push(key.clone()) } }
-    for key in due { q.add(key) }
+    for key in due {
+        let _ = q.later.remove(key)
+        if !q.ready.contains(key) { q.ready.push(key.clone()) }
+    }
     if q.ready.is_empty() { return .None }
     let first = q.ready[0].clone()
     q.ready = q.ready.slice(1, q.ready.len())

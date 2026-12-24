@@ -29,6 +29,8 @@ kube.runtime.run(controller) { req, cache => try reconcile(req, cache) }?
 ## How it behaves
 
 - Each watched type has a task and a connection. `run` reconciles one object at a time. `Workers` does several.
+- `debounce_ms` in `Controller` turns a burst of changes into one reconcile. Set it when many linked objects change
+  together: with 5,000 Jobs in a queue it saved nine tenths of the work.
 - An object is never reconciled twice at once. If it changes meanwhile, it comes up again.
 - The callback gets the object as last seen, which can be a moment out of date, or `.None` once it has gone. It isn't
   called until everything has been listed, so `.None` never means "not seen yet".

@@ -536,3 +536,52 @@ test "a label links by name alone" {
     meta.labels.insert("queue", "q")
     assert linked(meta, .Label { name: "queue" }, maps) == .Some("d/q") && linked(meta, .Label { name: "queue" }, nodes) == .Some("/q")
 }
+
+test "a debounced key waits for more news, but never for long" {
+    let q = Queue.debounced(100)
+    let ms: u64 = 1_000_000
+    q.set_now(0)
+    q.add("a")
+    assert q.take(99 * ms).is_none() && q.next_due() == .Some(100 * ms)
+    // More news doesn't put it off.
+    q.set_now(90 * ms)
+    q.add("a")
+    assert q.take(100 * ms) == .Some("a")
+    // What comes meanwhile waits as well, and counts from the end.
+    q.set_now(150 * ms)
+    q.add("a")
+    q.set_now(200 * ms)
+    q.done("a")
+    assert q.take(299 * ms).is_none() && q.take(300 * ms) == .Some("a")
+    q.done("a")
+    // News still brings forward a retry that's far off, and puts off none that's near.
+    q.add_at("b", 900 * ms)
+    q.add_at("c", 210 * ms)
+    q.add("b")
+    q.add("c")
+    assert q.take(210 * ms) == .Some("c") && q.take(300 * ms) == .Some("b") && q.is_empty()
+}
+
+test "a burst of changes means one look" {
+    let looks: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move looks)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, Metrics.Null } {
+        let maps: kube.Api<kube.core.v1.ConfigMap> = kube.Api.namespaced("d")
+        let _ = maps.create(config("x"))?
+        let c: Controller<kube.core.v1.ConfigMap> = Controller { api: maps.clone(), debounce_ms: 5_000 }
+        race {
+            { run(c) { req, _ =>
+                let _ = looks.send(if req.object is .Some(x) { x.data.lookup("k") ?? "" } else { "-" })
+                let done: Result<Action, kube.Error> = .Ok(.Done)
+                done
+            }? },
+            {
+                std.tasks.sleep(std.time.seconds(10)) ?? ()
+                for i in 0u64..4 { let _ = maps.patch("x", .Merge("{\"data\":{\"k\":\"$i\"}}"))?; std.tasks.sleep(std.time.seconds(1)) ?? () }
+                std.tasks.sleep(std.time.seconds(10)) ?? ()
+            },
+        }
+    }
+    let all = drain(looks)
+    assert all == ["", "3"]
+}
