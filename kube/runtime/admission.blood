@@ -7,8 +7,8 @@ namespace kube.runtime
 
 /// Your rules. Write a layer for it, and hand it to `serve_hooked`.
 ///
-/// Kubernetes asks every copy of the program, not only the leader. Each copy answers one question at a
-/// time, and Kubernetes gives up after 10 seconds or less, so be quick. The answer mustn't change
+/// Kubernetes asks every copy of the program, not only the leader. Several questions are answered at
+/// once, and Kubernetes gives up on one after 10 seconds or less, so be quick. The answer mustn't change
 /// anything else: the object may still be refused by someone after you.
 pub shareable service Admission {
     fn decide(ask: Ask) -> Decision;
@@ -77,6 +77,8 @@ pub struct Hooks {
     /// A folder with `tls.crt` and `tls.key`, as in a Secret from cert-manager. They're read again when
     /// they change.
     pub certificates: str = "/tls",
+    /// How many questions to answer at once. The rest wait their turn.
+    pub workers: u64 = 8,
 }
 
 @derive(std.Json)
@@ -102,6 +104,14 @@ priv struct ReviewKind { kind: str = "" }
 priv struct ReviewUser { username: str = "", groups: Vec<str> = [] }
 
 priv fn some_object(json: str) -> Option<kube.Dynamic> { if json.trim() == "null" { .None } else { .Some(kube.Dynamic { json: json.clone() }) } }
+
+/// The answer to a question from Kubernetes, as JSON, or `.None` if it isn't one, which deserves a 400.
+/// For answering with a web server of your own: `serve_hooked` does all of it for you.
+///
+/// `hook` is the last part of the URL, and `body` is what was posted there. Conversions come to `convert`.
+pub fn answer_question(hook: str, body: str) -> Option<str> needs { Admission } {
+    if hook == "convert" { convert_all(body) } else { review(hook, body) }
+}
 
 /// Answers one AdmissionReview. `.None` if the body isn't one.
 priv fn review(hook: str, body: str) -> Option<str> needs { Admission } {
@@ -147,31 +157,77 @@ priv fn convert_all(body: str) -> Option<str> needs { Admission } {
     .Some("$start,\"result\":{\"status\":\"Success\"},\"convertedObjects\":[${std.text.join(out, ",")}]}}")
 }
 
-priv layer HookPages: http.App needs { Admission } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/{hook}", 0)? }
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(r) { return r }
-        let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-        let hook = req.param(0) ?? ""
-        match if hook == "convert" { convert_all(body) } else { review(hook, body) } {
-            .Some(text) => http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text) },
-            .None => http.Response.status(400),
-        }
+/// Reviews carry the object twice, and one can be a megabyte and a half.
+priv const REVIEW_MAX: u64 = 8_388_608
+
+/// Sends each question to a worker, so a slow one doesn't hold up the rest.
+priv layer HookPages: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, "/{hook}", 0, .Worker { max_bytes: .Some(REVIEW_MAX) })? }
+    /// Only what no route matches gets here.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.unmatched_response(req) ?? http.Response.status(500))
     }
 }
 
-/// Stops the server when we're cancelled, or when the certificate has been renewed.
-priv layer HookTicker(folder: str, serving: str, every_ms: u64): http.Ticker needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
-    let looked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+priv layer HookWorker: http.WorkerHandler needs { Admission } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        .Reply(match answer_question(req.param(0) ?? "", body) {
+            .Some(text) => http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text) },
+            .None => http.Response.status(400),
+        })
+    }
+}
+
+/// How long a server goes on with the connections it has after another has taken over. Stopping drops
+/// those that haven't asked anything yet, so give them time to.
+priv const FAREWELL_MS: u64 = 5_000
+
+/// Stops server number `mine` when we're cancelled, or a while after another has taken over.
+priv layer HookTicker(mine: u64, relay: Relay): http.Ticker needs { std.tasks.Tasks } {
+    let until: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn on_tick(now_ms: u64) -> http.TickAction {
         if cancelled() { return .Stop }
-        // Reading files at every tick would be wasteful.
-        if now_ms < looked.load(.Acquire) + every_ms { return .Continue }
-        looked.store(now_ms, .Release)
-        let now = read_pair(folder) ?? (serving.clone(), "")
-        if now.0 != serving && is_pair(now) { .Stop } else { .Continue }
+        if relay.latest.load(.Acquire) == mine { return .Continue }
+        if until.load(.Acquire) == 0 { until.store(now_ms + relay.farewell_ms, .Release) }
+        if now_ms >= until.load(.Acquire) { .Stop } else { .Continue }
     }
+}
+
+/// The network as server number `mine` sees it. It can't close `listener`, which it shares with the
+/// server that takes over, and gets no new connections once that has happened.
+priv layer SharedListener(listener: i32, mine: u64, relay: Relay): std.sys.Net needs { std.sys.Net } {
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        if fd.borrow().raw_fd() == listener { let _ = std.os.into_raw(move fd); return }
+        std.sys.Net.close(move fd)?
+    }
+    fn socket(f: std.sys.IpFamily, k: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.socket(f, k)? }
+    fn listen(a: std.sys.SocketAddr, o: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.listen(a, o)? }
+    fn accept(l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(mine, relay)?; std.sys.Net.accept(l)? }
+    fn accept_nonblocking(l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { taken_over(mine, relay)?; std.sys.Net.accept_nonblocking(l)? }
+    fn connect(a: std.sys.SocketAddr, t: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.connect(a, t)? }
+    fn connect_start(a: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { std.sys.Net.connect_start(a)? }
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.connect_finish(fd)? }
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } { std.sys.Net.set_nonblocking(fd, on)? }
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } { std.sys.Net.local_port(fd)? }
+    fn send(fd: std.os.Fd, b: [u8]) fails { std.sys.IoError } { std.sys.Net.send(fd, b)? }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } { std.sys.Net.send_from(fd, tx, from)? }
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_vectored2(fd, a, b)? }
+    fn try_sendfile_os(fd: std.os.Fd, f: std.sys.NativeFileFd, o: u64, n: u64) -> Option<u64> fails { std.sys.IoError } { std.sys.Net.try_sendfile_os(fd, f, o, n)? }
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { std.sys.Net.native_fd(fd) }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } { std.sys.Net.recv_upto(fd, mut into, max)? }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Net.readable(fd)? }
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.shutdown_write(fd)? }
+    fn bind(fd: std.os.Fd, a: std.sys.SocketAddr) fails { std.sys.IoError } { std.sys.Net.bind(fd, a)? }
+    fn send_to(fd: std.os.Fd, a: std.sys.SocketAddr, b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_to(fd, a, b)? }
+    fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { std.sys.Net.recv_from(fd, mut into, max)? }
+    fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }
+}
+
+/// Fails as if nobody were waiting to connect, once another server has taken over.
+priv fn taken_over(mine: u64, relay: Relay) fails { std.sys.IoError } {
+    if relay.latest.load(.Acquire) != mine { fail std.sys.io(std.sys.IoKind.WouldBlock, "another server answers now") }
 }
 
 priv fn read_pair(folder: str) -> (str, str) needs { std.sys.Fs } fails { kube.Error } {
@@ -194,27 +250,116 @@ priv fn server_with(pair: (str, str)) -> tls.TlsServer fails { kube.Error } {
 pub bundle Hooked = { Admission, std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log }
 
 /// Answers Kubernetes' questions until cancelled. `serve_hooked` does this for you.
-pub fn answer_hooks(h: Hooks) needs { Hooked } fails { kube.Error } { answer_hooks_until_renewed(h, 10_000)? }
+pub fn answer_hooks(h: Hooks) needs { Hooked } fails { kube.Error } { answer_hooks_until_renewed(h, 10_000, FAREWELL_MS)? }
 
-/// Looks for a new certificate every `every_ms`.
-priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64) needs { Hooked } fails { kube.Error } {
-    while !cancelled() {
-        let pair = read_pair(h.certificates)?
-        let side = server_with(pair)?
-        let bound: (http.BoundServer, http.ServerHandle) = try {
-            // Reviews carry the object twice, and one can be a megabyte and a half.
-            http.BoundServer.bind(http.ServerConfig { addr: http.ANY_ADDR, port: h.port, config: http.Config { max_body: 8_388_608 }, tick_ms: .Some(250), drain_ms: 5_000 })?
-        } catch {
-            _ => {
-                side.close()
-                fail kube.Error.Invalid { detail: "can't answer webhooks on port ${h.port}: is something else using it?" }
-            },
-        }
-        let (server, handle) = move bound
-        http.ServerHandle.release(move handle)
-        try {
-            provide { HookPages, HookTicker(h.certificates, pair.0, every_ms), http.Exchange.FromApp, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_tls(move side)? }
-        } catch { _ => fail kube.Error.Invalid { detail: "the webhook server on port ${h.port} failed" } }
-        if !cancelled() { std.Log.info("the webhooks' certificate has changed") }
+/// How the servers and the task that looks after them talk.
+priv struct Relay {
+    /// The next server's number, certificate and key.
+    pairs: std.sync.Channel<(u64, (str, str))>,
+    /// The number of the server that takes new connections.
+    latest: std.sync.Atomic<u64>,
+    farewell_ms: u64,
+    /// Servers that are about to answer.
+    up: std.sync.Channel<http.ServerHandle>,
+    failed: std.sync.Channel<kube.Error>,
+}
+
+priv fn end_relay(move r: Relay) {
+    let Relay { pairs, latest: _, farewell_ms: _, up, failed } = move r
+    std.sync.Channel.release(move pairs)
+    std.sync.Channel.close_drain(move up) { move h => http.ServerHandle.release(move h) }
+    std.sync.Channel.release(move failed)
+}
+
+/// Looks for a new certificate every `every_ms`. A server can't change its certificate, so when there's
+/// a new one, another server starts on the same listener before the old one stops.
+priv fn answer_hooks_until_renewed(h: Hooks, every_ms: u64, farewell_ms: u64) needs { Hooked } fails { kube.Error } {
+    let pair = read_pair(h.certificates)?
+    let listener = try { http.listen_on(http.ANY_ADDR, h.port)? } catch {
+        _ => fail kube.Error.Invalid { detail: "can't answer webhooks on port ${h.port}: is something else using it?" },
     }
+    defer std.sys.Net.close_quiet(move listener)
+    let raw = listener.borrow().raw_fd()
+    let relay = Relay { pairs: std.sync.Channel.unbounded(), latest: std.sync.Atomic.new<u64>(1), farewell_ms, up: std.sync.Channel.unbounded(), failed: std.sync.Channel.unbounded() }
+    defer end_relay(move relay)
+    let end: Result<(), kube.Error> = scope {
+        let servers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let _ = relay.pairs.send((1, pair.clone()))
+        servers.push_linear(fork { serve_pair(h, raw, relay) })
+        let end: Result<(), kube.Error> = try {
+            let now = next_up(relay)?
+            let looked = std.sys.Clock.now()
+            let number: u64 = 1
+            while !cancelled() {
+                std.tasks.sleep(std.time.millis(250)) ?? ()
+                if relay.failed.try_recv() is .Ok(e) { now.shutdown(); http.ServerHandle.release(move now); fail e }
+                if std.sys.Clock.now() < looked + every_ms * 1_000_000 { continue }
+                looked = std.sys.Clock.now()
+                let new = read_pair(h.certificates) ?? pair.clone()
+                if new.0 == pair.0 || !is_pair(new) { continue }
+                number += 1
+                let _ = relay.pairs.send((number, new.clone()))
+                servers.push_linear(fork { serve_pair(h, raw, relay) })
+                // If it doesn't come up, the old one goes on, and we try again next time.
+                let next = try { next_up(relay)? } catch { e => { std.Log.warn("the webhooks' new certificate: ${e.describe()}"); continue } }
+                // From here on the old one takes no more connections, and `HookTicker` ends it in a while.
+                relay.latest.store(number, .Release)
+                http.ServerHandle.release(std.mem.replace(mut now, move next))
+                pair = new
+                std.Log.info("the webhooks' certificate has changed")
+            }
+            now.shutdown()
+            http.ServerHandle.release(move now)
+        }
+        for t in move servers { std.tasks.Task.join_ok(move t) }
+        end
+    }
+    if end is .Err(e) { fail e.clone() }
+}
+
+/// Waits for the server that was started last to answer.
+priv fn next_up(relay: Relay) -> http.ServerHandle needs { std.tasks.Tasks } fails { kube.Error } {
+    // Ten seconds is plenty.
+    for _ in 0..1_000 {
+        if relay.failed.try_recv() is .Ok(e) { fail e }
+        if relay.up.try_recv() is .Ok(h) {
+            while !h.is_ready() && !h.is_done() && !cancelled() { std.tasks.sleep(std.time.millis(5)) ?? () }
+            return move h
+        }
+        std.tasks.sleep(std.time.millis(10)) ?? ()
+        if cancelled() { break }
+    }
+    fail .Invalid { detail: "the webhook server didn't start" }
+}
+
+/// Answers with one certificate until it's told to stop, then finishes what it has begun.
+priv fn serve_pair(h: Hooks, listener: i32, relay: Relay) needs { Hooked } {
+    let end: Result<(), kube.Error> = try {
+        let (mine, pair): (u64, (str, str)) = relay.pairs.recv() ?? (0, ("", ""))
+        // During a change two servers have workers, so leave room for both.
+        let workers = std.num.clamp<u64>(h.workers, 1, std.num.max<u64>(http.WorkerPool.max_workers() / 2, 1))
+        let pool = try { http.WorkerPool.new(http.WorkerConfig { workers, offload: http.OffloadOptions { max_in_flight: 1_000, retry_after_secs: .None } })? } catch {
+            _ => fail kube.Error.Invalid { detail: "can't have $workers webhook workers" },
+        }
+        defer pool.release()
+        let side = server_with(pair)?
+        let config = http.ServerConfig { addr: http.ANY_ADDR, port: h.port, config: http.Config { max_body: REVIEW_MAX }, tick_ms: .Some(250), drain_ms: 5_000 }
+        let (server, handle) = http.BoundServer.from_listener(std.os.from_raw(listener), .Tcp { addr: http.ANY_ADDR, port: h.port }, move config)
+        match relay.up.try_send(move handle) { .Ok(_) => (), .Err(.Full { item }) | .Err(.Closed { item }) => http.ServerHandle.release(move item) }
+        run_server(pool, listener, mine, relay, move server, move side)?
+    }
+    if end is .Err(e) { let _ = relay.failed.send(e.clone()) }
+}
+
+priv fn run_server(pool: http.WorkerPool, listener: i32, mine: u64, relay: Relay, move server: http.BoundServer, move side: tls.TlsServer) needs { Hooked } fails { kube.Error } {
+    let ran: Result<(), kube.Error> = provide { http.SseHub.None } { scope {
+        let working = fork { provide { HookWorker } { pool.run() } }
+        let ran: Result<(), kube.Error> = provide { SharedListener(listener, mine, relay), HookPages, HookTicker(mine, relay), http.WorkerLane.FromPool(pool), http.PipeLane.None } {
+            try { server.run_tls(move side)?; .Ok(()) } catch { _ => .Err(kube.Error.Invalid { detail: "the webhook server failed" }) }
+        }
+        pool.close()
+        std.tasks.Task.join_ok(move working)
+        ran
+    } }
+    if ran is .Err(e) { fail e.clone() }
 }

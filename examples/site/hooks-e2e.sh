@@ -33,6 +33,9 @@ certificate() {
     openssl req -newkey "$2" $3 -nodes -subj /CN=site-operator -keyout "$dir/tls.key" -out "$dir/tls.csr" 2>/dev/null
     printf 'subjectAltName=DNS:site-operator.default.svc\nextendedKeyUsage=serverAuth\n' >"$dir/ext"
     openssl x509 -req -in "$dir/tls.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 2 -extfile "$dir/ext" -out "$dir/tls.crt" 2>/dev/null
+    [ -n "${4:-}" ] || secret
+}
+secret() {
     kubectl create secret tls site-operator-tls --cert="$dir/tls.crt" --key="$dir/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 }
 site() { printf 'apiVersion: example.com/v1\nkind: Site\nmetadata: {name: %s, namespace: default}\nspec: {host: %s, replicas: 0}\n' "$1" "$2"; }
@@ -71,16 +74,26 @@ i=0
 while [ $i -lt 40 ]; do i=$((i + 1)); kubectl patch site two --type=merge -p "{\"spec\":{\"replicas\":$((i % 2))}}" >/dev/null || fail "a change was refused"; done
 echo "ok    40 changes in a row, over both copies"
 
-# An RSA key this time, as cert-manager makes by default. The pods see a changed Secret within a minute or two.
-certificate second rsa:2048 ""
+# An RSA key this time, as cert-manager makes by default. While the pods change over, both authorities are
+# trusted. The pods see a changed Secret within a minute or two.
+cp "$dir/ca.crt" "$dir/first.crt"
+certificate second rsa:2048 "" later
+cat "$dir/first.crt" >>"$dir/ca.crt"
+trust
 for c in mutating validating; do
     kubectl patch ${c}webhookconfiguration site-operator --type=json -p "[{\"op\":\"replace\",\"path\":\"/webhooks/0/clientConfig/caBundle\",\"value\":\"$(base64 <"$dir/ca.crt" | tr -d '\n')\"}]" >/dev/null
 done
-trust
+sleep 2
+secret
+# Something is always being saved meanwhile, and nothing may be refused.
 i=0
 until [ "$(kubectl logs -l app=site-operator --tail=-1 | grep -c "certificate has changed")" -ge 2 ]; do
-    i=$((i + 1)); [ $i -lt 100 ] || fail "it never took the new certificate"; sleep 2
+    i=$((i + 1)); [ $i -lt 2000 ] || fail "it never took the new certificate"
+    kubectl patch site two --type=merge -p "{\"spec\":{\"replicas\":$((i % 2))}}" >/dev/null || fail "a change was refused while the certificate changed"
 done
+j=0
+while [ $j -lt 60 ]; do j=$((j + 1)); kubectl patch site two --type=merge -p "{\"spec\":{\"replicas\":$((j % 2))}}" >/dev/null || fail "a change was refused after the certificate changed"; done
+echo "ok    $((i + j)) changes went through while the certificate changed"
 sleep 1
 i=0
 while [ $i -lt 10 ]; do i=$((i + 1)); site three Third.Example | kubectl apply -f - >/dev/null || fail "refused with the new certificate"; kubectl patch site three --type=merge -p '{"spec":{"host":"X.example"}}' >/dev/null; done

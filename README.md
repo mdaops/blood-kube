@@ -133,7 +133,6 @@ The parts of `client-go` and `controller-runtime` that operators use most are he
 needs it:
 
 - Calls that share one HTTP/2 connection.
-- Webhooks that answer several questions at once.
 - Proxies and impersonation in kubeconfig.
 
 `exec` and port-forward aren't planned: they are for tools like `kubectl` more than for operators.
