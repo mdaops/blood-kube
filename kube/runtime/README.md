@@ -21,7 +21,7 @@ kube.runtime.run(c) { req, cache => try reconcile(req, cache) }?
 | informer | `follow` | [`follow.blood`](follow.blood) |
 | Prometheus metrics | `Metrics` | [`metrics.blood`](metrics.blood) |
 | `healthz`, metrics server | `serve(e, .Some(8080))` | [`endpoints.blood`](endpoints.blood) |
-| admission webhooks, `admission.Handler` | `Admission`, `serve_hooked` | [`admission.blood`](admission.blood) |
+| admission webhooks, `admission.Handler` | `Admission`, `serve_with_webhooks` | [`admission.blood`](admission.blood) |
 | client QPS and burst | `Limited` | [`limit.blood`](limit.blood) |
 | lister, cached client | `Cache` | [`cache.blood`](cache.blood) |
 | shared informer factory | `SharedCache` | [`shared.blood`](shared.blood) |
@@ -107,30 +107,30 @@ provide { kubeconfig.Server(c), kube.runtime.LogToStderr, kube.runtime.Metrics.L
 
 ## Admission webhooks
 
-Kubernetes can ask your program before it saves an object. Write your rules as a layer:
+Kubernetes can send your program an admission request before it saves an object. Handle them in a layer:
 
 ```rust
 layer Rules: kube.runtime.Admission {
-    fn decide(ask: kube.runtime.Ask) -> kube.runtime.Decision {
-        let site = try { ask.read<Site>()? } catch { e => return .Deny(e.describe()) }
-        if site.spec.host == "example.com" { return .Deny("pick a real host") }
+    fn handle(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse {
+        let site = try { req.read<Site>()? } catch { e => return .Denied(e.describe()) }
+        if site.spec.host == "example.com" { return .Denied("pick a real host") }
         site.spec.host = std.text.ascii_lower_str(site.spec.host)
-        try { ask.change(site)? } catch { e => .Deny(e.describe()) }
+        try { req.patched(site)? } catch { e => .Denied(e.describe()) }
     }
 }
 ```
 
-The decisions are `.Allow`, `.Deny`, `.Warn` and `.Change`. `ask.change` sends only what you changed, so fields your
-type doesn't know about stay. Provide the layer around `serve_hooked(election, port, .Some(Hooks {}), work)`, which
-answers on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
+The responses are `.Allowed`, `.Denied`, `.Warn` and `.Patched`. `req.patched` sends only what you changed, so fields your
+type doesn't know about stay. Provide the layer around `serve_with_webhooks(election, port, .Some(WebhookOptions {}), work)`, which
+serves on port 9443 with the `tls.crt` and `tls.key` in `/tls`.
 
-- Every copy answers, not only the leader.
-- Each copy answers up to 8 questions at once: set `workers` in `Hooks` for more or fewer. The rest wait, and past 1,000
+- Every copy gets requests, not only the leader.
+- Each copy handles up to 8 requests at once: set `workers` in `WebhookOptions` for more or fewer. The rest wait, and past 1,000
   they get a 503.
 - A renewed certificate is picked up within about ten seconds of the files changing. A second server takes over the same
   listener, and the first goes on for five seconds with the connections it has. Then it closes them, idle ones too, where
   Go would keep them. RSA, P-256, P-384 and Ed25519 keys work.
-- To use a web server of your own, pass what's posted to `answer_question(hook, body)`, and send back what it returns.
+- To use a web server of your own, pass what's posted to `handle_review(path, body)`, and send back what it returns.
 - The same layer can `convert` between the versions of a type: see [`kube`](../README.md#several-versions).
 - [`examples/site`](../../examples/site/) has two webhooks and a conversion, the configuration for them, and a script that tries them.
 

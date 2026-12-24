@@ -1,4 +1,4 @@
-/// Admission webhooks: what's asked and answered, and the server that does it.
+/// Admission webhooks: requests, responses and the server.
 namespace kube.runtime
 
 @derive(std.Json, Eq)
@@ -8,33 +8,33 @@ priv struct Shop { metadata: kube.ObjectMeta, spec: ShopSpec }
 priv struct ShopSpec { host: str, copies: i64 = 1 }
 
 priv layer ShopRules: Admission {
-    fn decide(ask: Ask) -> Decision {
-        if ask.operation == .Delete { return if ask.old.is_some() && ask.object.is_none() { .Deny("${ask.user} may not delete ${ask.ns}/${ask.name}") } else { .Allow } }
-        if ask.hook == "warn" { return .Warn(["careful \"now\""]) }
-        let shop = try { ask.read<Shop>()? } catch { e => return .Deny(e.describe()) }
+    fn handle(req: AdmissionRequest) -> AdmissionResponse {
+        if req.operation == .Delete { return if req.old_object.is_some() && req.object.is_none() { .Denied("${req.user_info.username} may not delete ${req.ns}/${req.name}") } else { .Allowed } }
+        if req.path == "/warn" { return .Warn(["careful \"now\""]) }
+        let shop = try { req.read<Shop>()? } catch { e => return .Denied(e.describe()) }
         shop.spec.host = std.text.ascii_lower_str(shop.spec.host)
-        try { ask.change(shop)? } catch { e => .Deny(e.describe()) }
+        try { req.patched(shop)? } catch { e => .Denied(e.describe()) }
     }
 }
 
-priv fn asking(operation: str, object: str, old: str) -> str {
+priv fn admission_review(operation: str, object: str, old: str) -> str {
     "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"request\":{\"uid\":\"u-1\",\"kind\":{\"group\":\"example.com\",\"version\":\"v1\",\"kind\":\"Shop\"},\"name\":\"a\",\"namespace\":\"d\",\"operation\":\"$operation\",\"userInfo\":{\"username\":\"jo\",\"groups\":[\"g\"]},\"object\":$object,\"oldObject\":$old,\"dryRun\":false,\"options\":null}}"
 }
 
 priv fn shop(host: str) -> str { "{\"metadata\":{\"name\":\"a\"},\"spec\":{\"host\":\"$host\",\"extra\":{\"kept\":[1]}}}" }
 
-test "each decision becomes the answer Kubernetes expects" {
+test "each response is what Kubernetes expects" {
     let start = "{\"apiVersion\":\"admission.k8s.io/v1\",\"kind\":\"AdmissionReview\",\"response\":{\"uid\":\"u-1\""
     provide { ShopRules } {
-        assert review("sites", asking("CREATE", shop("ok"), "null")) == .Some("$start,\"allowed\":true}}")
-        assert review("warn", asking("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"allowed\":true,\"warnings\":[\"careful \\\"now\\\"\"]}}")
-        assert review("sites", asking("DELETE", "null", shop("ok"))) == .Some("$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":\"jo may not delete d/a\"}}}")
+        assert handle_admission("/sites", admission_review("CREATE", shop("ok"), "null")) == .Some("$start,\"allowed\":true}}")
+        assert handle_admission("/warn", admission_review("UPDATE", shop("ok"), shop("ok"))) == .Some("$start,\"allowed\":true,\"warnings\":[\"careful \\\"now\\\"\"]}}")
+        assert handle_admission("/sites", admission_review("DELETE", "null", shop("ok"))) == .Some("$start,\"allowed\":false,\"status\":{\"code\":403,\"reason\":\"Forbidden\",\"message\":\"jo may not delete d/a\"}}}")
         // Nothing but the host changes: not the default the type fills in, or the field it doesn't know.
         let patch = std.enc.base64_str("[{\"op\":\"replace\",\"path\":\"/spec/host\",\"value\":\"loud\"}]", .Standard)
-        assert review("sites", asking("CREATE", shop("LOUD"), "null")) == .Some("$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"$patch\"}}")
-        for bad in ["", "[]", "{}", asking("DANCE", "null", "null")] { assert review("sites", bad).is_none() }
+        assert handle_admission("/sites", admission_review("CREATE", shop("LOUD"), "null")) == .Some("$start,\"allowed\":true,\"patchType\":\"JSONPatch\",\"patch\":\"$patch\"}}")
+        for bad in ["", "[]", "{}", admission_review("DANCE", "null", "null")] { assert handle_admission("/sites", bad).is_none() }
     }
-    provide { Admission.None } { assert review("x", asking("CREATE", "null", "null")) == .Some("$start,\"allowed\":true}}") }
+    provide { Admission.None } { assert handle_admission("/x", admission_review("CREATE", "null", "null")) == .Some("$start,\"allowed\":true}}") }
 }
 
 test "a patch says what changed, and only that" {
@@ -47,7 +47,7 @@ test "a patch says what changed, and only that" {
     assert std.json.decode<std.json.Value>(after)? == std.json.decode<std.json.Value>("{\"u\":1,\"m\":{\"q\":2,\"r\":3}}")?
 }
 
-priv fn hook_key(tag: u8) -> [u8; 32] {
+priv fn test_key(tag: u8) -> [u8; 32] {
     let k: [u8; 32] = [0; 32]
     k[0] = tag
     k[31] = tag
@@ -55,14 +55,14 @@ priv fn hook_key(tag: u8) -> [u8; 32] {
 }
 
 /// A certificate for 127.0.0.1 from an authority of its own, that authority, and the key, all as PEM.
-priv fn hook_pair(tag: u8) -> (str, str, str) fails { tls.CertWriteError } {
+priv fn test_pair(tag: u8) -> (str, str, str) fails { tls.CertWriteError } {
     let valid = tls.CertValidity { not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }, not_after: std.time.Timestamp { ns: 2_500_000_000_000_000_000 } }
     let serial: [u8; 16] = [0; 16]
     serial[0] = 128
-    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "hooks $tag", key: hook_key(tag), serial, validity: valid })?
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "webhooks $tag", key: test_key(tag), serial, validity: valid })?
     serial[15] = tag
-    let leaf = tls.cert_leaf_p256("127.0.0.1", valid, ca.view_of(), hook_key(tag), hook_key(tag + 1), serial)?
-    (std.bytes.to_str(tls.cert_pem(leaf.view_of()).view_of()) ?? "", std.bytes.to_str(tls.cert_pem(ca.view_of()).view_of()) ?? "", std.bytes.to_str(tls.p256_pkcs8_pem(hook_key(tag + 1))?.view_of()) ?? "")
+    let leaf = tls.cert_leaf_p256("127.0.0.1", valid, ca.view_of(), test_key(tag), test_key(tag + 1), serial)?
+    (std.bytes.to_str(tls.cert_pem(leaf.view_of()).view_of()) ?? "", std.bytes.to_str(tls.cert_pem(ca.view_of()).view_of()) ?? "", std.bytes.to_str(tls.p256_pkcs8_pem(test_key(tag + 1))?.view_of()) ?? "")
 }
 
 /// Posts to `path` over HTTPS, on a connection of its own, trusting only what's in `ca`: the code, or 0 if
@@ -73,12 +73,12 @@ priv fn post(port: u64, ca: str, path: str, body: str) -> u64 needs { kube.Netwo
     } }
 }
 
-priv fn ask_over_tls(ca: str) -> u64 needs { kube.Network, std.sys.Random } { post(19_443, ca, "/sites", asking("CREATE", shop("ok"), "null")) }
+priv fn post_review(ca: str) -> u64 needs { kube.Network, std.sys.Random } { post(19_443, ca, "/sites", admission_review("CREATE", shop("ok"), "null")) }
 
 /// Tries for up to five seconds.
-priv fn answers(ca: str) -> bool needs { kube.Network, std.sys.Random } {
+priv fn responds(ca: str) -> bool needs { kube.Network, std.sys.Random } {
     for _ in 0..50 {
-        if ask_over_tls(ca) == 200 { return true }
+        if post_review(ca) == 200 { return true }
         std.sys.Clock.sleep(std.time.millis(100))
     }
     false
@@ -87,31 +87,31 @@ priv fn answers(ca: str) -> bool needs { kube.Network, std.sys.Random } {
 test "a renewed certificate is used without a restart" {
     let story: Vec<bool> = []
     provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, ShopRules } {
-        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        let dir = std.r#test.TempDir.with_prefix("webhooks")?
         defer std.r#test.TempDir.close(move dir) ?? ()
         let at = dir.path().clone()
-        let (first, second) = (hook_pair(10)?, hook_pair(20)?)
+        let (first, second) = (test_pair(10)?, test_pair(20)?)
         std.sys.write_text("$at/ca1", first.1)?
         std.sys.write_text("$at/ca2", second.1)?
         std.sys.write_text("$at/tls.crt", first.0)?
         std.sys.write_text("$at/tls.key", first.2)?
-        let h = Hooks { port: 19_443, certificates: at.clone() }
+        let h = WebhookOptions { port: 19_443, cert_dir: at.clone() }
         let end: Result<(), kube.Error> = .Ok(())
         scope {
-            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(h, 300, 500) }
-            story.push(answers("$at/ca1"))
-            story.push(ask_over_tls("$at/ca2") == 200)
+            let serving = fork { let _: Result<(), kube.Error> = try serve_webhooks_until_renewed(h, 300, 500) }
+            story.push(responds("$at/ca1"))
+            story.push(post_review("$at/ca2") == 200)
             // Half replaced, it carries on with what it has.
             std.sys.write_text("$at/tls.crt", second.0) ?? ()
             std.sys.Clock.sleep(std.time.millis(900))
-            story.push(ask_over_tls("$at/ca1") == 200)
+            story.push(post_review("$at/ca1") == 200)
             std.sys.write_text("$at/tls.key", second.2) ?? ()
-            story.push(answers("$at/ca2"))
-            story.push(ask_over_tls("$at/ca1") == 200)
+            story.push(responds("$at/ca2"))
+            story.push(post_review("$at/ca1") == 200)
             std.tasks.Task.cancel(move serving)
         }
         // Without files, or with the wrong ones, it says so.
-        let missing: Result<(), kube.Error> = try answer_hooks(Hooks { certificates: "/nowhere" })
+        let missing: Result<(), kube.Error> = try serve_webhooks(WebhookOptions { cert_dir: "/nowhere" })
         story.push(missing is .Err(.Invalid { .. }))
     }
     assert story == [true, false, true, true, false, true]
@@ -119,7 +119,7 @@ test "a renewed certificate is used without a restart" {
 
 /// Knows how to get to `v2`, unless the object is called `bad`.
 priv layer Turner: Admission {
-    fn decide(_ask: Ask) -> Decision { .Allow }
+    fn handle(_req: AdmissionRequest) -> AdmissionResponse { .Allowed }
     fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } {
         // One that's right already mustn't get here.
         if to != "e/v2" || object.api_version() != "e/v1" || object.metadata().name == "bad" { fail .Invalid { detail: "can't" } }
@@ -127,7 +127,7 @@ priv layer Turner: Admission {
     }
 }
 
-priv fn converting(to: str, names: Vec<str>) -> str {
+priv fn conversion_review(to: str, names: Vec<str>) -> str {
     let all: Vec<str> = []
     for n in names { all.push("{\"apiVersion\":\"e/${if n == "new" { "v2" } else { "v1" }}\",\"metadata\":{\"name\":\"$n\"}}") }
     "{\"kind\":\"ConversionReview\",\"request\":{\"uid\":\"u-2\",\"desiredAPIVersion\":\"$to\",\"objects\":[${std.text.join(all, ",")}]}}"
@@ -136,38 +136,38 @@ priv fn converting(to: str, names: Vec<str>) -> str {
 test "conversions come back in order, all or none" {
     let start = "{\"apiVersion\":\"apiextensions.k8s.io/v1\",\"kind\":\"ConversionReview\",\"response\":{\"uid\":\"u-2\",\"result\":{\"status\":"
     provide { Turner } {
-        let ok = answer_question("convert", converting("e/v2", ["a", "new", "b"])) ?? ""
+        let ok = handle_review("/convert", conversion_review("e/v2", ["a", "new", "b"])) ?? ""
         let one = "{\"apiVersion\":\"e/v2\",\"metadata\":{\"name\":"
         assert ok == "$start\"Success\"},\"convertedObjects\":[$one\"a\"}},$one\"new\"}},$one\"b\"}}]}}"
-        assert convert_all(converting("e/v2", ["a", "bad"])) == .Some("$start\"Failure\",\"message\":\"invalid: can't\"}}}")
-        assert convert_all("{}").is_none()
+        assert handle_conversion(conversion_review("e/v2", ["a", "bad"])) == .Some("$start\"Failure\",\"message\":\"invalid: can't\"}}}")
+        assert handle_conversion("{}").is_none()
     }
     // One that doesn't convert says so.
-    provide { ShopRules } { assert (convert_all(converting("e/v2", ["a"])) ?? "").contains("nothing here converts e/v1 to e/v2") }
+    provide { ShopRules } { assert (handle_conversion(conversion_review("e/v2", ["a"])) ?? "").contains("nothing here converts e/v1 to e/v2") }
 }
 
 /// Takes a second over anything sent to `/slow`.
 priv layer Dawdler: Admission needs { std.sys.Clock } {
-    fn decide(ask: Ask) -> Decision {
-        if ask.hook == "slow" { std.sys.Clock.sleep(std.time.seconds(1)) }
-        .Allow
+    fn handle(req: AdmissionRequest) -> AdmissionResponse {
+        if req.path == "/slow" { std.sys.Clock.sleep(std.time.seconds(1)) }
+        .Allowed
     }
 }
 
-test "a slow question doesn't hold up the others" {
+test "a slow request doesn't hold up the others" {
     let codes: Vec<u64> = []
     let (all_ms, quick_ms): (u64, u64) = (0, 0)
     provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, Dawdler } {
-        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        let dir = std.r#test.TempDir.with_prefix("webhooks")?
         defer std.r#test.TempDir.close(move dir) ?? ()
         let at = dir.path().clone()
-        let pair = hook_pair(10)?
+        let pair = test_pair(10)?
         for f in [("tls.crt", pair.0), ("ca", pair.1), ("tls.key", pair.2)] { std.sys.write_text("$at/${f.0}", f.1)? }
-        let body = asking("CREATE", shop("ok"), "null")
+        let body = admission_review("CREATE", shop("ok"), "null")
         scope {
-            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks(Hooks { port: 19_444, certificates: at.clone(), workers: 5 }) }
+            let serving = fork { let _: Result<(), kube.Error> = try serve_webhooks(WebhookOptions { port: 19_444, cert_dir: at.clone(), workers: 5 }) }
             for _ in 0..50 { if post(19_444, "$at/ca", "/sites", body) == 200 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
-            // What isn't a question gets an error, whichever way it's wrong.
+            // What isn't a review gets an error, whichever way it's wrong.
             codes.push(post(19_444, "$at/ca", "/sites", "hello"))
             codes.push(post(19_444, "$at/ca", "/a/b", body))
             let began = std.sys.Clock.now()
@@ -188,8 +188,8 @@ test "a slow question doesn't hold up the others" {
     assert all_ms < 2_500 && quick_ms < 450
 }
 
-/// Connects, says nothing until `after` is set, waits a while longer and only then asks: the code, or 0.
-priv fn ask_late(port: u16, ca: str, body: str, after: std.sync.Atomic<bool>) -> u64 needs { kube.Network, std.sys.Random, std.tasks.Tasks } {
+/// Connects, says nothing until `after` is set, waits a while longer and only then sends a request: the code, or 0.
+priv fn post_late(port: u16, ca: str, body: str, after: std.sync.Atomic<bool>) -> u64 needs { kube.Network, std.sys.Random, std.tasks.Tasks } {
     provide { kube.RootsFrom(ca.clone()) } { provide { http.tls.Live } {
         try {
             let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
@@ -205,16 +205,16 @@ priv fn ask_late(port: u16, ca: str, body: str, after: std.sync.Atomic<bool>) ->
     } }
 }
 
-test "no question is lost while the certificate changes" {
+test "no request is lost while the certificate changes" {
     let tally: std.sync.Channel<u64> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move tally)
     let changes: u64 = 0
     let (late, after): (u64, Vec<u64>) = (0, [])
     provide { std.sys.Host, http.LiteralLookup, std.tasks.PoolTasks, std.Log.Null, ShopRules } {
-        let dir = std.r#test.TempDir.with_prefix("hooks")?
+        let dir = std.r#test.TempDir.with_prefix("webhooks")?
         defer std.r#test.TempDir.close(move dir) ?? ()
         let at = dir.path().clone()
-        let pairs = [hook_pair(10)?, hook_pair(20)?, hook_pair(30)?, hook_pair(40)?]
+        let pairs = [test_pair(10)?, test_pair(20)?, test_pair(30)?, test_pair(40)?]
         let everyone = ""
         for i in 0..pairs.len() {
             everyone.push(pairs[i].1)
@@ -223,14 +223,14 @@ test "no question is lost while the certificate changes" {
         std.sys.write_text("$at/all", everyone)?
         std.sys.write_text("$at/tls.crt", pairs[0].0)?
         std.sys.write_text("$at/tls.key", pairs[0].2)?
-        let body = asking("CREATE", shop("ok"), "null")
+        let body = admission_review("CREATE", shop("ok"), "null")
         let done = std.sync.Atomic.new<bool>(false)
         let changed = std.sync.Atomic.new<bool>(false)
         scope {
-            let serving = fork { let _: Result<(), kube.Error> = try answer_hooks_until_renewed(Hooks { port: 19_445, certificates: at.clone() }, 100, 1_000) }
+            let serving = fork { let _: Result<(), kube.Error> = try serve_webhooks_until_renewed(WebhookOptions { port: 19_445, cert_dir: at.clone() }, 100, 1_000) }
             for _ in 0..50 { if post(19_445, "$at/ca0", "/sites", body) == 200 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
-            let asking_all = fork { std.tasks.par_for<u64>([0, 1, 2, 3, 4, 5]) { _ => while !done.load(.Acquire) { let _ = tally.send(post(19_445, "$at/all", "/sites", body)) } } }
-            let hesitant = fork { ask_late(19_445, "$at/all", body, changed) }
+            let posting = fork { std.tasks.par_for<u64>([0, 1, 2, 3, 4, 5]) { _ => while !done.load(.Acquire) { let _ = tally.send(post(19_445, "$at/all", "/sites", body)) } } }
+            let hesitant = fork { post_late(19_445, "$at/all", body, changed) }
             std.sys.Clock.sleep(std.time.millis(200))
             for i in 1..pairs.len() {
                 std.sys.write_text("$at/tls.crt", pairs[i].0) ?? ()
@@ -249,7 +249,7 @@ test "no question is lost while the certificate changes" {
             }
             late = std.tasks.Task.join_ok(move hesitant)
             done.store(true, .Release)
-            std.tasks.Task.join_ok(move asking_all)
+            std.tasks.Task.join_ok(move posting)
             std.tasks.Task.cancel(move serving)
         }
     }

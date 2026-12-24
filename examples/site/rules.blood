@@ -4,30 +4,30 @@ namespace demo.operator
 /// `/lowercase` changes a site's host to lowercase, and `/unique` refuses a host that another site in the
 /// namespace has.
 pub layer Rules: kube.runtime.Admission needs { kube.Server } {
-    fn decide(ask: kube.runtime.Ask) -> kube.runtime.Decision {
+    fn handle(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse {
         try {
-            if ask.object.is_none() { return .Allow }
-            let site: demo.Site = ask.read<demo.Site>()?
-            if ask.hook == "lowercase" {
+            if req.object.is_none() { return .Allowed }
+            let site: demo.Site = req.read<demo.Site>()?
+            if req.path == "/lowercase" {
                 site.spec.host = std.text.ascii_lower_str(site.spec.host)
-                return ask.change(site)?
+                return req.patched(site)?
             }
-            unique(site, ask)?
+            unique(site, req)?
         } catch {
             // Better to refuse than to let through what we couldn't check.
-            e => .Deny("can't check this site: ${e.describe()}")
+            e => .Denied("can't check this site: ${e.describe()}")
         }
     }
     fn convert(object: kube.Dynamic, to: str) -> kube.Dynamic fails { kube.Error } { demo.old.convert(object, to)? }
 }
 
 /// Two sites saved at the same moment can both pass, as with any check like this.
-priv fn unique(site: demo.Site, ask: kube.runtime.Ask) -> kube.runtime.Decision needs { kube.Server } fails { kube.Error } {
-    let sites: kube.Api<demo.Site> = kube.Api.namespaced(ask.ns)
+priv fn unique(site: demo.Site, req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse needs { kube.Server } fails { kube.Error } {
+    let sites: kube.Api<demo.Site> = kube.Api.namespaced(req.ns)
     for other in sites.list_all(std.Default.default())?.items {
-        if other.metadata.name != ask.name && other.spec.host == site.spec.host {
-            return .Deny("the site ${other.metadata.name} already answers to ${site.spec.host}")
+        if other.metadata.name != req.name && other.spec.host == site.spec.host {
+            return .Denied("the site ${other.metadata.name} already answers to ${site.spec.host}")
         }
     }
-    .Allow
+    .Allowed
 }

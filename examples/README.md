@@ -13,7 +13,7 @@ use a throwaway cluster, such as one from `kind create cluster`.
 sh examples/sync/e2e.sh
 sh examples/site/e2e.sh
 sh examples/site-local/pods-e2e.sh      # needs real nodes, so not kwok
-sh examples/site/hooks-e2e.sh           # the same, and the image loaded first
+sh examples/site/webhooks-e2e.sh        # the same, and the image loaded first
 ```
 
 ## Running `site` in a pod
