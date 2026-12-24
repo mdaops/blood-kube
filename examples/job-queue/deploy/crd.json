@@ -1,0 +1,147 @@
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "name": "clusterqueues.queue.example.com"
+  },
+  "spec": {
+    "group": "queue.example.com",
+    "scope": "Cluster",
+    "names": {
+      "kind": "ClusterQueue",
+      "plural": "clusterqueues",
+      "singular": "clusterqueue",
+      "shortNames": [
+        "cq"
+      ]
+    },
+    "versions": [
+      {
+        "name": "v1",
+        "served": true,
+        "storage": true,
+        "subresources": {
+          "status": {}
+        },
+        "additionalPrinterColumns": [
+          {
+            "name": "Pending",
+            "type": "integer",
+            "jsonPath": ".status.pendingWorkloads"
+          },
+          {
+            "name": "Admitted",
+            "type": "integer",
+            "jsonPath": ".status.admittedWorkloads"
+          },
+          {
+            "name": "Age",
+            "type": "date",
+            "jsonPath": ".metadata.creationTimestamp"
+          }
+        ],
+        "schema": {
+          "openAPIV3Schema": {
+            "type": "object",
+            "description": "Room for Jobs. A Job that names it starts once everything it requests fits.",
+            "required": [
+              "metadata",
+              "spec"
+            ],
+            "properties": {
+              "metadata": {
+                "type": "object"
+              },
+              "spec": {
+                "type": "object",
+                "required": [
+                  "nominalQuota"
+                ],
+                "properties": {
+                  "nominalQuota": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+                      "x-kubernetes-int-or-string": true
+                    },
+                    "description": "How much its Jobs may request between them, such as `cpu: 16`. A Job that requests something that\nisn't listed never starts."
+                  },
+                  "queueingStrategy": {
+                    "type": "string",
+                    "enum": [
+                      "BestEffortFIFO",
+                      "StrictFIFO"
+                    ],
+                    "description": "What happens to the Jobs behind one that doesn't fit."
+                  }
+                }
+              },
+              "status": {
+                "type": "object",
+                "properties": {
+                  "reservations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "description": "Room that's kept for one Job until it finishes.",
+                      "required": [
+                        "namespace",
+                        "name",
+                        "uid",
+                        "requests"
+                      ],
+                      "properties": {
+                        "namespace": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "uid": {
+                          "type": "string",
+                          "description": "Tells it from a later Job with the same name."
+                        },
+                        "requests": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
+                            "x-kubernetes-int-or-string": true
+                          }
+                        }
+                      }
+                    },
+                    "description": "The Jobs that may run. This is what counts, not which Jobs are running."
+                  },
+                  "pendingWorkloads": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "admittedWorkloads": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

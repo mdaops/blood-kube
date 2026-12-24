@@ -77,6 +77,7 @@ provide { std.sys.Host, http.DnsLookup, openssl.Sys } {
 | Example | What it shows |
 |---|---|
 | [`examples/sync`](examples/sync/) | A useful operator: copies Secrets and ConfigMaps to other namespaces |
+| [`examples/job-queue`](examples/job-queue/) | Holds thousands of Jobs back until there's room, with a proof that it never starts too many |
 | [`examples/site`](examples/site/) | A small made-up `Site` operator that uses every runtime feature, running in a pod |
 | [`examples/site-local`](examples/site-local/) | The same, run from your machine with your kubeconfig |
 
@@ -108,6 +109,9 @@ Two copies of an operator never lead at once. [The proof](kube/runtime/leader_el
 state that a model of the election can reach, over five million with three copies, however slow or broken the network is.
 It found two bugs in the first version. It rests on assumptions, listed at the top of the file. The main ones are that
 clocks run at the same speed and that work stops promptly once it's cancelled.
+
+A [job queue](examples/job-queue/) never lets more run than its quota allows, even with old views, crashes and two
+operators at once. [That proof](examples/job-queue/scheduler_proof_tests.blood) found a needless suspend.
 
 ### What has been tested
 

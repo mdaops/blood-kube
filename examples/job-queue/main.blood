@@ -1,0 +1,59 @@
+/// Holds Jobs back until their ClusterQueue has room for them. In a pod it uses the pod's service account,
+/// and anywhere else your kubeconfig.
+///
+///     job-queue [--context NAME] [--namespace NAME] [--port PORT] [--cert-dir DIR]
+///     job-queue crd                                                prints deploy/crd.json
+///
+/// `--namespace` is where its lease lives. With `--port` it answers `/healthz`, `/readyz` and `/metrics`
+/// there. With `--cert-dir`, a folder with `tls.crt` and `tls.key`, it serves its webhooks on port 9443.
+namespace job_queue
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, openssl.Sys } {
+        let args = std.os.args()
+        if args.get_cloned(0) == .Some("crd") {
+            std.sys.Stdio.write_out("${cluster_queue_crd()}\n") ?? ()
+            return 0
+        }
+        try {
+            let connection = kubeconfig.find(flag(args, "--context"))?
+            let leader_election = kube.runtime.LeaderElectionConfig {
+                ns: flag(args, "--namespace") ?? connection.ns, name: "job-queue", identity: kube.runtime.identity()?,
+            }
+            let port: Option<u16> = match flag(args, "--port") {
+                .Some(text) => .Some(parse_port(text)?),
+                .None => .None,
+            }
+            let webhooks: Option<kube.runtime.WebhookOptions> = match flag(args, "--cert-dir") {
+                .Some(dir) => .Some(kube.runtime.WebhookOptions { cert_dir: dir }),
+                .None => .None,
+            }
+            provide { kubeconfig.Server(connection.clone()), kube.runtime.LogToStderr, kube.runtime.Metrics.Live, JobWebhooks } {
+                // The election stays outside the limit, or a busy moment could cost us the lease.
+                kube.runtime.serve_with_webhooks(leader_election, port, webhooks) { try run_rate_limited() }?
+            }
+            0
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("job-queue: ${err.describe()}")
+                1
+            },
+        }
+    }
+}
+
+/// Every Job takes a call to start, so this gets more than the usual 20 a second.
+priv fn run_rate_limited() needs { Uses } fails { kube.Error } {
+    provide { kube.runtime.RateLimiter(50, 100, 5) } { run()? }
+}
+
+priv fn parse_port(text: str) -> u16 fails { kube.Error } {
+    let port = std.num.parse_u64(text) ?? 0
+    if port == 0 || port > 65_535 { fail .Invalid { detail: "--port must be from 1 to 65535" } }
+    port.to_u16()
+}
+
+priv fn flag(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name { return args.get_cloned(i + 1) } }
+    .None
+}

@@ -1,0 +1,14 @@
+/// Holds Jobs back until there's room for them.
+Package {
+    name: "job-queue"
+    entry: "job_queue.main"
+    deps: [
+        Dep { name: "kube", source: .Path { path: "../../kube" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "kubeconfig", source: .Path { path: "../../kubeconfig" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "openssl", source: .Path { path: "../../openssl" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
+    // No C of its own: this lets it provide `openssl.Sys`.
+    ffi: Ffi {}
+}

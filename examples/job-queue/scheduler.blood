@@ -1,0 +1,143 @@
+/// Which Jobs may run. Nothing here touches the cluster, and `scheduler_proof_tests.blood` proves it right.
+namespace job_queue
+
+/// What matters here about a Job.
+pub struct Workload {
+    pub ns: str,
+    pub name: str,
+    pub uid: str,
+    pub priority: u64,
+    /// RFC 3339, so text order is time order.
+    pub created: str,
+    /// What all its pods request together. `.None` if that can't be worked out, and then it never starts.
+    pub requests: Option<Map<str, kube.Quantity>>,
+    pub suspended: bool,
+    /// Whether it has succeeded or failed for good.
+    pub finished: bool,
+}
+
+/// The reservations there should be, given those there are and the queue's Jobs.
+///
+/// A Job keeps its reservation until it finishes or goes. What's left over goes to waiting Jobs, by
+/// priority and then age.
+pub fn reserve(spec: ClusterQueueSpec, reservations: Vec<Reservation>, workloads: Vec<Workload>) -> Vec<Reservation> {
+    let unfinished: Map<str, bool> = Map.new()
+    for workload in workloads { if !workload.finished { unfinished.insert(workload.uid.clone(), true) } }
+    let kept: Vec<Reservation> = []
+    let reserved: Map<str, bool> = Map.new()
+    let free = spec.nominal_quota.clone()
+    for reservation in reservations {
+        if !unfinished.contains(reservation.uid) { continue }
+        // The quota may have been lowered since, so this can go below zero.
+        free = remaining(free, reservation.requests)
+        reserved.insert(reservation.uid.clone(), true)
+        kept.push(reservation.clone())
+    }
+    let pending = workloads.filter { workload => !workload.finished && !reserved.contains(workload.uid) }
+    pending.sort_by { a, b => before(a, b) }
+    for workload in pending {
+        let requests = workload.requests.clone() ?? Map.new()
+        if workload.requests.is_none() || !fits(requests, free) {
+            if spec.queueing_strategy == .StrictFIFO { break }
+            continue
+        }
+        free = remaining(free, requests)
+        kept.push(Reservation { ns: workload.ns.clone(), name: workload.name.clone(), uid: workload.uid.clone(), requests })
+    }
+    kept
+}
+
+priv fn before(a: Workload, b: Workload) -> std.Ordering {
+    if a.priority != b.priority { return b.priority.cmp(a.priority) }
+    if a.created != b.created { return a.created.cmp(b.created) }
+    "${a.ns}/${a.name}".cmp("${b.ns}/${b.name}")
+}
+
+/// Whether there's room for all of it. Something that the queue has no quota for never fits.
+pub fn fits(requests: Map<str, kube.Quantity>, free: Map<str, kube.Quantity>) -> bool {
+    for resource in requests.keys_view() {
+        let .Some(wanted) = requests.lookup(resource) else { continue }
+        let .Some(left) = free.lookup(resource) else { return false }
+        if wanted > left { return false }
+    }
+    true
+}
+
+/// `free` without `requests`. If a sum is too large to work out, nothing is left.
+priv fn remaining(free: Map<str, kube.Quantity>, requests: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> {
+    let left = free.clone()
+    for resource in free.keys_view() {
+        let (total, used) = (free.lookup(resource) ?? kube.Quantity.zero(), requests.lookup(resource) ?? kube.Quantity.zero())
+        let after = try { total.add(used.times(-1)?)? } catch { _ => kube.Quantity.zero() }
+        left.insert(resource.clone(), after)
+    }
+    left
+}
+
+pub fn workload_of(job: kube.batch.v1.Job) -> Workload {
+    Workload {
+        ns: job.metadata.ns.clone(), name: job.metadata.name.clone(), uid: job.metadata.uid.clone(),
+        priority: std.num.parse_u64(job.metadata.labels.lookup(PRIORITY_LABEL) ?? "0") ?? 0,
+        created: job.metadata.creation_timestamp.clone() ?? "",
+        requests: try { Option<Map<str, kube.Quantity>>.Some(job_requests(job)?) } catch { _ => Option<Map<str, kube.Quantity>>.None },
+        suspended: is_suspended(job), finished: is_finished(job),
+    }
+}
+
+pub fn is_suspended(job: kube.batch.v1.Job) -> bool { job.spec.suspend ?? false }
+
+pub fn is_finished(job: kube.batch.v1.Job) -> bool {
+    let .Some(status) = job.status else { return false }
+    for condition in status.conditions {
+        let kind = condition.type_ ?? ""
+        if (kind == "Complete" || kind == "Failed") && condition.status == .Some("True") { return true }
+    }
+    false
+}
+
+/// What the pods of a Job request, for as many as can run at once.
+pub fn job_requests(job: kube.batch.v1.Job) -> Map<str, kube.Quantity> fails { kube.Error } {
+    let pods = std.num.min<i64>(job.spec.parallelism ?? 1, job.spec.completions ?? std.i64.MAX)
+    let .Some(pod) = job.spec.template.spec else { return Map.new() }
+    let sidecars: Map<str, kube.Quantity> = Map.new()
+    let starting: Map<str, kube.Quantity> = Map.new()
+    for container in pod.init_containers {
+        let requests = container_requests(container)?
+        // One that's always restarted stays, as a sidecar. The others run one after another, next to the
+        // sidecars that have started by then.
+        if container.restart_policy == .Some("Always") {
+            sidecars = sum(sidecars, requests)?
+            starting = largest(starting, sidecars)
+        } else { starting = largest(starting, sum(sidecars, requests)?) }
+    }
+    let running = sidecars
+    for container in pod.containers { running = sum(running, container_requests(container)?)? }
+    let total = largest(running, starting)
+    for resource in total.keys() { total.insert(resource.clone(), (total.lookup(resource) ?? kube.Quantity.zero()).times(pods)?) }
+    total
+}
+
+priv fn sum(a: Map<str, kube.Quantity>, b: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> fails { kube.Error } {
+    let out = a.clone()
+    for resource in b.keys() { out.insert(resource.clone(), (a.lookup(resource) ?? kube.Quantity.zero()).add(b.lookup(resource) ?? kube.Quantity.zero())?) }
+    out
+}
+
+priv fn largest(a: Map<str, kube.Quantity>, b: Map<str, kube.Quantity>) -> Map<str, kube.Quantity> {
+    let out = a.clone()
+    for resource in b.keys() {
+        let amount = b.lookup(resource) ?? kube.Quantity.zero()
+        if amount > (a.lookup(resource) ?? kube.Quantity.zero()) { out.insert(resource.clone(), amount) }
+    }
+    out
+}
+
+/// Its requests. Kubernetes uses the limit for anything that has only that.
+priv fn container_requests(container: kube.core.v1.Container) -> Map<str, kube.Quantity> fails { kube.Error } {
+    let requests: Map<str, kube.Quantity> = Map.new()
+    let .Some(resources) = container.resources else { return requests }
+    for listed in [resources.limits.clone(), resources.requests.clone()] {
+        for resource in listed.keys() { requests.insert(resource.clone(), kube.Quantity.parse(listed.lookup(resource) ?? "")?) }
+    }
+    requests
+}

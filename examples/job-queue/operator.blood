@@ -1,0 +1,103 @@
+/// Starts a Job when its ClusterQueue has room for it. Jobs wait by being suspended, which is part of
+/// Kubernetes: its own Job controller does the rest.
+///
+/// A queue never lets more run than its quota allows, even if this program works from an old cache,
+/// crashes halfway or has a second copy that thinks it leads. Three things make sure of that:
+///
+/// - What counts is the list of reservations in the queue's status, not which Jobs seem to be running.
+/// - A Job starts only after its reservation is saved, and saving fails if the queue has changed since
+///   it was read.
+/// - A Job loses its reservation only once it's certain that it has finished or gone.
+namespace job_queue
+
+pub bundle Uses = { kube.Server, kube.runtime.Metrics, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.Log }
+
+/// Starting many Jobs in one queue shouldn't hold up the others.
+priv const MAX_CONCURRENT_RECONCILES: u64 = 4
+
+pub fn run() needs { Uses } fails { kube.Error } { run_with(MAX_CONCURRENT_RECONCILES)? }
+
+priv fn run_with(max_concurrent_reconciles: u64) needs { Uses } fails { kube.Error } {
+    let workers: kube.runtime.Workers<ClusterQueue> = kube.runtime.Workers.open(build_controller())?
+    defer kube.runtime.Workers.close(move workers)
+    let _ = std.tasks.all_n<(), kube.Error>(max_concurrent_reconciles, max_concurrent_reconciles) { worker => try workers.work(worker) { req, cache => try reconcile(req, cache) } }?
+}
+
+priv fn build_controller() -> kube.runtime.Controller<ClusterQueue> {
+    let jobs = kube.runtime.Watch {
+        resource: kube.Resource.resource_type<kube.batch.v1.Job>(),
+        selector: kube.runtime.Selector { labels: QUEUE_NAME_LABEL }, to: .Label(QUEUE_NAME_LABEL), keep: true,
+    }
+    // Every Job that finishes is news for its queue, and each look goes through all of the queue's Jobs.
+    kube.runtime.Controller { api: kube.Api.all(), watches: [jobs], debounce_ms: 200 }
+}
+
+pub fn reconcile(req: kube.runtime.Request<ClusterQueue>, cache: kube.runtime.Cache) -> kube.runtime.Action
+    needs { kube.Server, std.Log } fails { kube.Error } {
+    // Its Jobs stay as they are. The ones that wait will wait until there's a queue with that name again.
+    let .Some(queue) = req.object else { return .Done }
+    let workloads: Vec<Workload> = []
+    for job in cache.linked<kube.batch.v1.Job>("", queue.metadata.name)? { workloads.push(workload_of(job)) }
+    let old_status = queue.status.clone() ?? ClusterQueueStatus {}
+    for workload in list_missing(queue.metadata.name, old_status.reservations, workloads)? { workloads.push(workload.clone()) }
+    let reservations = reserve(queue.spec, old_status.reservations, workloads)
+    let status = build_status(reservations, workloads)
+    if status != old_status {
+        let queues: kube.Api<ClusterQueue> = kube.Api.all()
+        queue.status = .Some(status)
+        try { let _ = queues.replace_status(queue)? } catch {
+            // The queue isn't what we thought, so what we worked out may be wrong. Its new version is on its way.
+            err => if err.is_conflict() || err.is_not_found() { return .RequeueAfter(std.time.seconds(1)) } else { fail err }
+        }
+    }
+    // From here on the reservations are saved, so it doesn't matter where this stops.
+    let first_error: Option<kube.Error> = .None
+    for workload in workloads {
+        if workload.finished { continue }
+        let admitted = reservations.find_index({ reservation => reservation.uid == workload.uid }).is_some()
+        if admitted != workload.suspended { continue }
+        // One that runs without a reservation was started by someone else, or has finished since we last saw it.
+        if !admitted && !still_runs(workload)? { continue }
+        let result: Result<(), kube.Error> = try set_suspended(workload, !admitted)
+        if result is .Err(err) { if first_error.is_none() { first_error = .Some(err.clone()) } }
+    }
+    if first_error is .Some(err) { fail err.clone() }
+    .Done
+}
+
+/// The Jobs that have a reservation but aren't in the cache. The queue and the Jobs come from two watches, and
+/// the queue's can be ahead, so a Job may be missing because it's new and not because it has gone. Giving its
+/// room away would be wrong then, so ask the server.
+priv fn list_missing(queue_name: str, reservations: Vec<Reservation>, workloads: Vec<Workload>) -> Vec<Workload> needs { kube.Server } fails { kube.Error } {
+    let missing: Vec<Workload> = []
+    for reservation in reservations {
+        if workloads.find_index({ workload => workload.uid == reservation.uid }).is_some() { continue }
+        let jobs: kube.Api<kube.batch.v1.Job> = kube.Api.namespaced(reservation.ns)
+        let .Some(job) = jobs.get_opt(reservation.name)? else { continue }
+        if job.metadata.uid == reservation.uid && job.metadata.labels.lookup(QUEUE_NAME_LABEL) == .Some(queue_name.clone()) { missing.push(workload_of(job)) }
+    }
+    missing
+}
+
+priv fn build_status(reservations: Vec<Reservation>, workloads: Vec<Workload>) -> ClusterQueueStatus {
+    let unfinished = workloads.filter({ workload => !workload.finished }).len()
+    let admitted = reservations.len()
+    ClusterQueueStatus { reservations: reservations.clone(), admitted_workloads: admitted.to_i64(), pending_workloads: (unfinished - admitted).to_i64() }
+}
+
+priv fn still_runs(workload: Workload) -> bool needs { kube.Server } fails { kube.Error } {
+    let jobs: kube.Api<kube.batch.v1.Job> = kube.Api.namespaced(workload.ns)
+    let .Some(job) = jobs.get_opt(workload.name)? else { return false }
+    job.metadata.uid == workload.uid && !is_suspended(job) && !is_finished(job)
+}
+
+/// Starts or pauses a Job. The UID makes sure that it's still the same one.
+priv fn set_suspended(workload: Workload, suspend: bool) needs { kube.Server, std.Log } fails { kube.Error } {
+    let jobs: kube.Api<kube.batch.v1.Job> = kube.Api.namespaced(workload.ns)
+    let patch = "{\"metadata\":{\"uid\":${std.json.encode(workload.uid)}},\"spec\":{\"suspend\":$suspend}}"
+    try { let _ = jobs.patch(workload.name, .Merge(patch))? } catch {
+        // It has gone, or another has taken its name. We'll hear about that.
+        err => if err.is_not_found() || err.is_conflict() { return } else { fail err }
+    }
+    std.Log.info("${if suspend { "suspended" } else { "started" }} Job ${workload.ns}/${workload.name}")
+}

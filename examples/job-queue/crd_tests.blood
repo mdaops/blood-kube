@@ -1,0 +1,12 @@
+/// The CRD in the repository against the type it was written from.
+namespace job_queue
+
+test "deploy/crd.json is up to date, and fits the type" {
+    provide { std.sys.Host } {
+        // If this fails, write it again: job-queue crd > examples/job-queue/deploy/crd.json
+        assert std.sys.Fs.read_text("examples/job-queue/deploy/crd.json")?.trim() == cluster_queue_crd().trim()
+    }
+    let reservation = Reservation { ns: "d", name: "a", uid: "u", requests: amounts("cpu=1") }
+    let status = ClusterQueueStatus { reservations: [reservation], pending_workloads: 1, admitted_workloads: 1 }
+    kube.schema_fits(ClusterQueue { metadata: kube.ObjectMeta.named("q"), spec: queue_spec("cpu=1", .StrictFIFO), status: .Some(status) })?
+}

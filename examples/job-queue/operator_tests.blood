@@ -1,0 +1,214 @@
+/// The operator on the in-memory server and a simulated clock.
+namespace job_queue
+
+priv fn queues() -> kube.Api<ClusterQueue> { kube.Api.all() }
+
+priv fn jobs() -> kube.Api<kube.batch.v1.Job> { kube.Api.namespaced("d") }
+
+priv fn queue(name: str, quota: str) -> ClusterQueue { ClusterQueue { metadata: kube.ObjectMeta.named(name), spec: queue_spec(quota, .BestEffortFIFO) } }
+
+priv fn job(name: str, queue_name: str, cpu: str, priority: u64) -> kube.batch.v1.Job {
+    let meta = kube.ObjectMeta.named(name)
+    meta.labels.insert(QUEUE_NAME_LABEL.clone(), queue_name.clone())
+    meta.labels.insert(PRIORITY_LABEL.clone(), "$priority")
+    let requests: Map<str, str> = Map.new()
+    requests.insert("cpu", cpu.clone())
+    let container = kube.core.v1.Container { name: "main", resources: .Some(kube.core.v1.ResourceRequirements { requests }) }
+    let template = kube.core.v1.PodTemplateSpec { spec: .Some(kube.core.v1.PodSpec { containers: [container] }) }
+    kube.batch.v1.Job { metadata: meta, spec: kube.batch.v1.JobSpec { template, suspend: .Some(true) } }
+}
+
+priv fn sleep(ms: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms)) ?? () }
+
+/// Which Jobs run now, in order.
+priv fn running() -> str needs { kube.Server } fails { kube.Error } {
+    let out: Vec<str> = []
+    for job in jobs().list_all(std.Default.default())?.items { if !is_suspended(job) && !is_finished(job) { out.push(job.metadata.name.clone()) } }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+priv fn finish(name: str) needs { kube.Server } fails { kube.Error } {
+    let _ = jobs().patch_status(name, .Merge("{\"status\":{\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}"))?
+}
+
+test "Jobs start as room comes free" {
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
+        let _ = queues().create(queue("q", "cpu=2"))?
+        for name in ["a", "b", "c"] { let _ = jobs().create(job(name, "q", "1", 0))? }
+        race {
+            { run()? },
+            {
+                sleep(3_000)
+                assert running()? == "a b"
+                let status = queues().get("q")?.status ?? ClusterQueueStatus {}
+                assert status.pending_workloads == 1 && status.admitted_workloads == 2 && names(status.reservations) == "a b"
+                // Someone starts one by hand, and it's paused again.
+                let _ = jobs().patch("c", .Merge("{\"spec\":{\"suspend\":false}}"))?
+                sleep(3_000)
+                assert running()? == "a b"
+                finish("a")?
+                let _ = jobs().create(job("urgent", "q", "1", 9))?
+                sleep(3_000)
+                assert running()? == "b urgent"
+                jobs().delete("b", std.Default.default())?
+                sleep(3_000)
+                assert running()? == "c urgent"
+                // More room, and a queue that comes later than its Job.
+                let _ = queues().patch("q", .Merge("{\"spec\":{\"nominalQuota\":{\"cpu\":3}}}"))?
+                for name in ["d", "e"] { let _ = jobs().create(job(name, "q", "1", 0))? }
+                let _ = jobs().create(job("other", "later", "1", 0))?
+                sleep(3_000)
+                assert running()? == "c d urgent"
+                let _ = queues().create(queue("later", "cpu=1"))?
+                sleep(3_000)
+                assert running()? == "c d other urgent"
+                // Once settled it leaves things alone.
+                let before = kube.Server.MemoryControl.requests().filter({ r => !r.starts_with("Get ") && !r.starts_with("Watch ") }).len()
+                sleep(30_000)
+                assert kube.Server.MemoryControl.requests().filter({ r => !r.starts_with("Get ") && !r.starts_with("Watch ") }).len() == before
+            },
+        }
+    }
+}
+
+test "with an old view it saves nothing and starts nothing" {
+    provide { kube.Server.Memory, std.sys.Clock.Fixed, std.Log.Null } {
+        let _ = queues().create(queue("q", "cpu=1"))?
+        let _ = jobs().create(job("a", "q", "1", 0))?
+        let old_queue = queues().get("q")?
+        let old_cache = kube.runtime.Cache.load(build_controller())?
+        defer kube.runtime.Cache.close(move old_cache)
+        let _ = reconcile(kube.runtime.Request { ns: "", name: "q", object: .Some(old_queue.clone()) }, old_cache)?
+        assert running()? == "a"
+        // Something more urgent has come, and the queue still looks empty from here.
+        let _ = jobs().create(job("urgent", "q", "1", 9))?
+        let new_cache = kube.runtime.Cache.load(build_controller())?
+        defer kube.runtime.Cache.close(move new_cache)
+        assert reconcile(kube.runtime.Request { ns: "", name: "q", object: .Some(old_queue) }, new_cache)? is .RequeueAfter { .. }
+        assert running()? == "a"
+        // A Job that was replaced by another with its name isn't started for the first one's reservation.
+        finish("a")?
+        jobs().delete("a", std.Default.default())?
+        let _ = jobs().create(job("a", "q", "1", 0))?
+        let queue_now = queues().get("q")?
+        let _ = reconcile(kube.runtime.Request { ns: "", name: "q", object: .Some(queue_now) }, old_cache)?
+        assert running()? == ""
+    }
+}
+
+/// Looks for anything over the limit, four times a second. It can see both lists at once, because nothing else
+/// runs in between.
+priv fn check_always(problems: std.sync.Channel<str>) needs { kube.Server, std.tasks.Tasks } {
+    loop {
+        try { std.tasks.sleep(std.time.millis(250))? } catch { std.tasks.Cancelled { .. } => return }
+        try {
+            let all_jobs = jobs().list_all(std.Default.default())?.items
+            for queue in queues().list_all(std.Default.default())?.items {
+                let reservations = (queue.status.clone() ?? ClusterQueueStatus {}).reservations
+                let used = kube.Quantity.zero()
+                for reservation in reservations { used = used.add(reservation.requests.lookup("cpu") ?? kube.Quantity.zero())? }
+                if used > (queue.spec.nominal_quota.lookup("cpu") ?? kube.Quantity.zero()) { let _ = problems.send("${queue.metadata.name} has reserved ${used.to_text()}") }
+                for job in all_jobs {
+                    if job.metadata.labels.lookup(QUEUE_NAME_LABEL) != .Some(queue.metadata.name.clone()) || is_suspended(job) || is_finished(job) { continue }
+                    if reservations.find_index({ reservation => reservation.uid == job.metadata.uid }).is_none() { let _ = problems.send("${job.metadata.name} runs without a reservation") }
+                }
+            }
+        } catch { _ => () }
+    }
+}
+
+/// Stands in for Kubernetes' Job controller: whatever has been running for a while completes.
+priv fn fake_job_controller() needs { kube.Server, std.tasks.Tasks } {
+    let seen: Map<str, u64> = Map.new()
+    loop {
+        try { std.tasks.sleep(std.time.millis(700))? } catch { std.tasks.Cancelled { .. } => return }
+        for job in try { jobs().list_all(std.Default.default())?.items } catch { _ => [] } {
+            if is_suspended(job) || is_finished(job) { continue }
+            let times = (seen.lookup(job.metadata.uid) ?? 0) + 1
+            seen.insert(job.metadata.uid.clone(), times)
+            if times >= 2 { finish(job.metadata.name) ?? () }
+        }
+    }
+}
+
+priv fn all_finished() -> bool needs { kube.Server } fails { kube.Error } {
+    for job in jobs().list_all(std.Default.default())?.items { if !is_finished(job) { return false } }
+    true
+}
+
+test "never too many, with two operators and a server that misbehaves" (seed: u64, mut t: std.Tape) {
+    let problems: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move problems)
+    provide { kube.Server.Memory, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.sys.Random.Fixed, std.Log.Null, kube.runtime.Metrics.Null } {
+        let _ = queues().create(queue("q", "cpu=3"))?
+        // Draw the whole story first, because the tape can't be used from another task.
+        let story: Vec<(u64, u64, u64, i64)> = []
+        for _ in 0..7 { story.push((t.pick(8), t.pick(4), t.pick(3) + 1, t.pick(700).to_i64())) }
+        let restart_at = t.pick(3_000).to_i64()
+        race {
+            { run_with(1)? },
+            // The second one starts late, stops, and starts again: a crash and two leaders in one.
+            { race { { run_with(1)? }, { sleep(restart_at) } }; sleep(1_000); run_with(1)? },
+            { fake_job_controller() },
+            { check_always(problems) },
+            {
+                for step in story {
+                    let name = "j${step.1}"
+                    match step.0 {
+                        0 => kube.Server.MemoryControl.fail_next(0, "cut"),
+                        1 => kube.Server.MemoryControl.fail_next(503, "Unavailable"),
+                        2 => kube.Server.MemoryControl.compact(),
+                        3 => jobs().delete(name, std.Default.default()) ?? (),
+                        _ => { let _: Result<kube.batch.v1.Job, kube.Error> = try jobs().create(job(name, "q", "${step.2}", step.1)) },
+                    }
+                    sleep(step.3)
+                }
+                let done = false
+                for _ in 0..40 { sleep(1_000); done = all_finished() ?? false; if done { break } }
+                assert done
+            },
+        }
+    }
+    assert problems.try_recv() is .Err(_)
+}
+
+priv fn review(path: str, old: Option<kube.batch.v1.Job>, new: kube.batch.v1.Job) -> str needs { kube.Server } {
+    let object = kube.Dynamic { json: std.json.encode(new) }
+    let old_object = if old is .Some(job) { Option<kube.Dynamic>.Some(kube.Dynamic { json: std.json.encode(job) }) } else { Option<kube.Dynamic>.None }
+    let req = kube.runtime.AdmissionRequest {
+        path: path.clone(), operation: if old.is_some() { .Update } else { .Create }, kind: "Job", ns: "d", name: new.metadata.name.clone(), object: .Some(object), old_object,
+        user_info: kube.runtime.UserInfo {}, dry_run: false,
+    }
+    provide { JobWebhooks } {
+        match kube.runtime.Admission.handle(req) {
+            .Allowed => "allowed",
+            .Denied { message } => "denied: $message",
+            .Patched { object } => "suspended: ${is_suspended(object.read<kube.batch.v1.Job>() ?? new)}",
+            .WithWarnings { warnings, .. } => "warned: ${warnings[0]}",
+        }
+    }
+}
+
+test "the webhooks suspend new Jobs, and say what's wrong" {
+    provide { kube.Server.Memory } {
+        let _ = queues().create(queue("q", "cpu=2"))?
+        let waiting = job("a", "q", "1", 0)
+        let started = waiting.clone()
+        started.spec.suspend = .None
+        assert review(MUTATE_PATH, .None, started) == "suspended: true" && review(MUTATE_PATH, .Some(waiting.clone()), started) == "allowed"
+        let free = started.clone()
+        free.metadata.labels = Map.new()
+        assert review(MUTATE_PATH, .None, free) == "allowed" && review(VALIDATE_PATH, .None, free) == "allowed"
+        assert review(VALIDATE_PATH, .None, waiting) == "allowed"
+        assert review(VALIDATE_PATH, .None, job("a", "none", "1", 0)).starts_with("warned: there's no ClusterQueue called none")
+        assert review(VALIDATE_PATH, .None, job("a", "q", "3", 0)).contains("requests more than all of q")
+        let odd = waiting.clone()
+        odd.metadata.labels.insert(PRIORITY_LABEL.clone(), "high")
+        assert review(VALIDATE_PATH, .None, odd).starts_with("denied: the label")
+        // It may change queues while it waits, but not while it runs.
+        assert review(VALIDATE_PATH, .Some(waiting.clone()), job("a", "none", "1", 0)).starts_with("warned")
+        assert review(VALIDATE_PATH, .Some(started.clone()), job("a", "none", "1", 0)).starts_with("denied: a Job can't change its queue")
+        assert review(VALIDATE_PATH, .Some(started.clone()), free).starts_with("denied: a Job can't change its queue") && review(VALIDATE_PATH, .Some(started.clone()), started) == "allowed"
+    }
+}

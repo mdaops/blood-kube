@@ -1,0 +1,63 @@
+/// What Jobs request, and who goes first.
+namespace job_queue
+
+priv fn amounts(text: str) -> Map<str, kube.Quantity> {
+    let out: Map<str, kube.Quantity> = Map.new()
+    for part in text.split(" ") {
+        let pair = part.split("=")
+        if pair.len() == 2 { out.insert(pair[0].clone(), kube.Quantity.parse(pair[1]) ?? kube.Quantity.zero()) }
+    }
+    out
+}
+
+priv fn workload(name: str, priority: u64, created: str, requests: str) -> Workload {
+    Workload { ns: "d", name: name.clone(), uid: "uid-$name", priority, created: created.clone(), requests: .Some(amounts(requests)), suspended: true, finished: false }
+}
+
+priv fn queue_spec(quota: str, strategy: QueueingStrategy) -> ClusterQueueSpec { ClusterQueueSpec { nominal_quota: amounts(quota), queueing_strategy: strategy } }
+
+priv fn names(reservations: Vec<Reservation>) -> str {
+    let out: Vec<str> = []
+    for reservation in reservations { out.push(reservation.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "priority goes first, then age, then name" {
+    let waiting: Vec<Workload> = [workload("b", 0, "2", "cpu=1"), workload("urgent", 5, "9", "cpu=1"), workload("a", 0, "2", "cpu=1"), workload("old", 0, "1", "cpu=1"), workload("last", 0, "3", "cpu=1")]
+    assert names(reserve(queue_spec("cpu=4", .BestEffortFIFO), [], waiting)) == "urgent old a b"
+}
+
+test "a large one is passed over, or holds up the rest" {
+    let waiting: Vec<Workload> = [workload("small", 0, "1", "cpu=500m"), workload("large", 0, "2", "cpu=4"), workload("late", 0, "3", "cpu=1500m")]
+    assert names(reserve(queue_spec("cpu=2", .BestEffortFIFO), [], waiting)) == "small late"
+    assert names(reserve(queue_spec("cpu=2", .StrictFIFO), [], waiting)) == "small"
+    // All of what it requests has to fit, and there has to be a quota for it.
+    let mixed: Vec<Workload> = [workload("gpu", 9, "1", "cpu=1 gpu=1"), workload("memory", 8, "1", "cpu=1 memory=2Gi"), workload("plain", 0, "1", "cpu=1"), workload("nothing", 0, "2", "")]
+    assert names(reserve(queue_spec("cpu=2 memory=1Gi", .BestEffortFIFO), [], mixed)) == "plain nothing"
+}
+
+test "a reservation lasts until its Job finishes or goes" {
+    let first = reserve(queue_spec("cpu=2", .BestEffortFIFO), [], [workload("a", 0, "1", "cpu=1"), workload("b", 0, "2", "cpu=1")])
+    assert names(first) == "a b"
+    // Not even something more urgent takes it away, nor does a lower quota.
+    let later: Vec<Workload> = [workload("a", 0, "1", "cpu=1"), workload("b", 0, "2", "cpu=1"), workload("urgent", 9, "3", "cpu=1")]
+    assert names(reserve(queue_spec("cpu=2", .BestEffortFIFO), first, later)) == "a b" && names(reserve(queue_spec("cpu=1", .BestEffortFIFO), first, later)) == "a b"
+    later[0].finished = true
+    assert names(reserve(queue_spec("cpu=2", .BestEffortFIFO), first, later)) == "b urgent"
+    // The same name isn't the same Job.
+    later[1].uid = "another"
+    let after = reserve(queue_spec("cpu=1", .BestEffortFIFO), first, later)
+    assert names(after) == "urgent"
+}
+
+test "a Job requests what its pods can use at once" {
+    let of = "{\"metadata\":{\"name\":\"j\",\"labels\":{\"$PRIORITY_LABEL\":\"7\"}},\"spec\":{\"parallelism\":3,\"completions\":2,\"template\":{\"spec\":{\"restartPolicy\":\"Never\",\"initContainers\":[{\"name\":\"i\",\"resources\":{\"requests\":{\"cpu\":\"2\",\"memory\":\"1Mi\"}}},{\"name\":\"side\",\"restartPolicy\":\"Always\",\"resources\":{\"requests\":{\"cpu\":\"100m\"}}},{\"name\":\"i2\",\"resources\":{\"requests\":{\"cpu\":\"2\"}}}],\"containers\":[{\"name\":\"a\",\"resources\":{\"requests\":{\"cpu\":\"500m\"},\"limits\":{\"cpu\":\"4\",\"memory\":\"64Mi\"}}},{\"name\":\"b\",\"resources\":{\"requests\":{\"memory\":\"64Mi\"}}}]}}}}"
+    let workload = workload_of(std.json.decode<kube.batch.v1.Job>(of)?)
+    // Two at a time, because two is all it needs. The second init container and the sidecar take the most
+    // CPU, and the containers the most memory.
+    assert workload.requests == .Some(amounts("cpu=4200m memory=256Mi")) && workload.priority == 7 && !workload.suspended && !workload.finished
+    let unreadable = workload_of(std.json.decode<kube.batch.v1.Job>(of.replace("100m", "lots"))?)
+    assert unreadable.requests.is_none()
+    unreadable.finished = false
+    assert reserve(queue_spec("cpu=100 memory=1Ti", .BestEffortFIFO), [], [unreadable]).is_empty()
+}
