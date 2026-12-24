@@ -53,6 +53,8 @@ pub struct SiteSpec {
 
 - A field is required unless it has a default or is an `Option`. An enum whose variants hold nothing becomes a list of
   choices.
+- A field's default (`= 1`) becomes the CRD's, so the server fills it in and `kubectl` shows it. An enum's needs
+  saying again: `@kube.Schema(default: "Free")`. `kube.schema_fits` in a test catches two that differ.
 - A field renamed for JSON needs `@kube.Schema(rename: "podIP")` as well as `@std.Json(rename: "podIP")`, because one
   derive can't see the other's settings. `kube.schema_fits(example)` in a test catches a mismatch.
 - Types that `kube-gen` wrote don't have a schema yet. Use `kube.Json` for a field that holds one.

@@ -10,7 +10,11 @@ priv struct ShopSpec {
     /// Where it answers.
     @kube.Schema(pattern: "^[a-z.]+$", immutable: true) host: str,
     @kube.Schema(min: 1, max: 9) copies: u64 = 1,
-    tier: Tier = .Free,
+    @kube.Schema(default: "Free") tier: Tier = .Free,
+    lowest: i64 = -5,
+    quiet: bool = false,
+    zone: str = "eu \"1\"",
+    remark: str = "",
     note: Option<str> = .None,
     labels: Map<str, str>,
     @std.Json(rename: "extraPorts") @kube.Schema(rename: "extraPorts") extra_ports: Vec<i32>,
@@ -27,6 +31,13 @@ impl Resource for Shop {
     fn resource_type() -> ResourceType { ResourceType { group: "example.com", version: "v1", kind: "Shop", plural: "shops", scope: .Namespaced } }
 }
 
+/// Its mistake is that the two defaults differ.
+@derive(std.Json, Eq, kube.Schema)
+priv struct TwoMinds { spec: TwoMindsSpec }
+
+@derive(std.Json, Eq, kube.Schema)
+priv struct TwoMindsSpec { @kube.Schema(default: "Paid") tier: Tier = .Free }
+
 /// Its mistake is that only one of the two knows the real name.
 @derive(std.Json, Eq, kube.Schema)
 priv struct Wrong { @std.Json(rename: "podIP") pod_ip: str }
@@ -42,8 +53,11 @@ test "a type describes itself" {
     assert part(v, "type") == "\"object\"" && part(v, "description") == "\"How a \\\"shop\\\" should be.\""
     assert part(v, "required") == "[\"host\",\"labels\",\"extraPorts\"]"
     assert part(v, "properties/host") == "{\"type\":\"string\",\"description\":\"Where it answers.\",\"pattern\":\"^[a-z.]+$\",\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"host can't change\"}]}"
-    assert part(v, "properties/copies") == "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1,\"maximum\":9}"
-    assert part(v, "properties/tier") == "{\"type\":\"string\",\"enum\":[\"Free\",\"Paid\"]}"
+    assert part(v, "properties/copies") == "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1,\"maximum\":9,\"default\":1}"
+    assert part(v, "properties/tier") == "{\"type\":\"string\",\"enum\":[\"Free\",\"Paid\"],\"default\":\"Free\"}"
+    assert part(v, "properties/lowest/default") == "-5" && part(v, "properties/quiet/default") == "false" && part(v, "properties/zone/default") == "\"eu \\\"1\\\"\""
+    // Nothing worth saying, and no default at all.
+    assert part(v, "properties/remark/default") == "null" && part(v, "properties/host/default") == "null"
     assert part(v, "properties/note") == "{\"type\":\"string\"}"
     assert part(v, "properties/labels") == "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}"
     assert part(v, "properties/extraPorts") == "{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"format\":\"int32\"}}"
@@ -64,6 +78,7 @@ test "a name that only one of the two knows is caught" {
     let spec = ShopSpec { host: "a.b", tier: .Paid, note: .Some("n"), labels: data, extra_ports: [1], anything: Json { json: "{\"x\":{\"y\":1}}" } }
     schema_fits(Shop { metadata: ObjectMeta.named("a"), spec, status: .Some(ShopStatus { ready: true }) })?
     assert try { schema_fits(Wrong { pod_ip: "1" })?; false } catch { e => e.describe().contains(".podIP") }
+    assert try { schema_fits(TwoMinds { spec: TwoMindsSpec { tier: .Paid } })?; false } catch { e => e.describe().contains("default for .spec.tier") }
 }
 
 /// `Shop` as it used to be: `domain` instead of `host`, and no `tier`.

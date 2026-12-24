@@ -25,6 +25,10 @@ pub struct SchemaAttrs {
     pub pattern: str = "",
     /// Whether the field can never change once it's set.
     pub immutable: bool = false,
+    /// What the server fills in when the field is left out. Numbers, text and booleans get theirs from the
+    /// field itself (`= 1`). This is for what a derive can't read: an enum's variant or an amount, by its name
+    /// in JSON. `schema_fits` checks that it's the field's own default.
+    pub default: str = "",
 }
 
 /// A type that can describe itself as an OpenAPI schema, in JSON.
@@ -139,10 +143,27 @@ priv fn extras(f: std.meta.Field) -> str fails { std.meta.Refused } {
     if std.meta.has_attr(f.attrs, "max")? { out.push("\"maximum\":${std.meta.attr_int(f.attrs, "max", 0)?}") }
     let pattern = std.meta.attr_str(f.attrs, "pattern", "")?
     if !pattern.is_empty() { out.push("\"pattern\":${std.json.encode(pattern)}") }
+    let default = std.meta.attr_str(f.attrs, "default", "")?
+    if !default.is_empty() { out.push("\"default\":${std.json.encode(default)}") } else if f.default is std.meta.Default.Literal { value } {
+        if literal_json(value) is .Some(json) { out.push("\"default\":$json") }
+    }
     if std.meta.attr_bool(f.attrs, "immutable")? {
         out.push("\"x-kubernetes-validations\":[{\"rule\":\"self == oldSelf\",\"message\":\"${f.name} can't change\"}]")
     }
     "{${std.text.join(out, ",")}}"
+}
+
+/// A field's default in JSON. `.None` for empty text, which says no more than leaving it out.
+priv fn literal_json(literal: std.meta.Literal) -> Option<str> {
+    match literal {
+        .Bool { value } => .Some("$value"),
+        .U8 { value } => .Some("$value"), .U16 { value } => .Some("$value"), .U32 { value } => .Some("$value"), .U64 { value } => .Some("$value"),
+        .I8 { value } => .Some("$value"), .I16 { value } => .Some("$value"), .I32 { value } => .Some("$value"), .I64 { value } => .Some("$value"),
+        // Written without a type, and never larger than its field.
+        .Int { high, low } => .Some(if high < 0 { "-${~low + 1}" } else { "$low" }),
+        .Str { value } => if value.is_empty() { .None } else { .Some(std.json.encode(value)) },
+        _ => .None,
+    }
 }
 
 pub struct CrdOptions {
@@ -248,11 +269,40 @@ pub fn converted<A: Object + std.Json, B: Object + Resource + std.Json>(object: 
     Dynamic { json: with(body, "metadata", kept).encode() }
 }
 
-/// Fails if an object has a field, by its name in JSON, that its schema doesn't. The server would
-/// quietly drop it. Call it in a test, with an example that has every field filled in.
+/// Fails if an object has a field, by its name in JSON, that its schema doesn't, because the server would
+/// quietly drop it. Fails too if a default in the schema isn't the type's own. Call it in a test, with an
+/// example that has every field filled in.
 pub fn schema_fits<K: Schema + std.Json>(example: K) fails { Error } {
     let schema = std.json.decode<std.json.Value>(Schema.schema<K>()) ?? std.json.Value.Null
-    fits(schema, std.json.decode<std.json.Value>(std.json.encode(example)) ?? std.json.Value.Null, "")?
+    let whole = std.json.decode<std.json.Value>(std.json.encode(example)) ?? std.json.Value.Null
+    fits(schema, whole, "")?
+    let defaults: Vec<(Vec<str>, std.json.Value)> = []
+    list_defaults(schema, whole, [], mut defaults)
+    for found in defaults {
+        // What does the type make of the example without it?
+        let read: K = decode<K>(without_path(whole, found.0, 0).encode())?
+        let own = std.json.decode<std.json.Value>(std.json.encode(read)) ?? std.json.Value.Null
+        for key in found.0 { own = field_of(own, key) ?? .Null }
+        if !same(own, found.1) { fail .Invalid { detail: "the schema's default for .${std.text.join(found.0, ".")} is ${found.1.encode()}, but the type's is ${own.encode()}" } }
+    }
+}
+
+/// Every field of `v` that has a default in the schema, and that default.
+priv fn list_defaults(schema: std.json.Value, v: std.json.Value, path: Vec<str>, mut out: Vec<(Vec<str>, std.json.Value)>) {
+    let .Some(props) = field_of(schema, "properties") else { return }
+    for key in keys_of(v) {
+        let .Some(of) = field_of(props, key) else { continue }
+        let here = path.clone()
+        here.push(key.clone())
+        if field_of(of, "default") is .Some(value) { out.push((here.clone(), value)) }
+        list_defaults(of, field_of(v, key) ?? .Null, here, mut out)
+    }
+}
+
+priv fn without_path(v: std.json.Value, path: Vec<str>, at: u64) -> std.json.Value {
+    let key = path[at].clone()
+    if at + 1 == path.len() { return without(v, key) }
+    with(v, key, without_path(field_of(v, key) ?? .Null, path, at + 1))
 }
 
 priv fn fits(schema: std.json.Value, v: std.json.Value, path: str) fails { Error } {
