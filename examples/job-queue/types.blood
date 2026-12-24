@@ -1,0 +1,64 @@
+/// The `ClusterQueue` type. The names are those of Kueue, which does this and much more.
+namespace job_queue
+
+/// On a Job: the ClusterQueue that decides when it starts.
+pub const QUEUE_NAME_LABEL: str = "queue.example.com/queue-name"
+
+/// On a Job: a whole number from 0. Higher goes first. 0 without it.
+pub const PRIORITY_LABEL: str = "queue.example.com/priority"
+
+/// Room for Jobs. A Job that names it starts once everything it requests fits.
+@derive(std.Json, Eq, kube.Schema)
+pub struct ClusterQueue {
+    pub metadata: kube.ObjectMeta,
+    pub spec: ClusterQueueSpec,
+    @std.Json(omit_empty: true) pub status: Option<ClusterQueueStatus> = .None,
+}
+
+@derive(std.Json, Eq, kube.Schema)
+pub struct ClusterQueueSpec {
+    /// How much its Jobs may request between them, such as `cpu: 16`. A Job that requests something that
+    /// isn't listed never starts.
+    @std.Json(rename: "nominalQuota") @kube.Schema(rename: "nominalQuota") pub nominal_quota: Map<str, kube.Quantity>,
+    /// What happens to the Jobs behind one that doesn't fit.
+    @std.Json(rename: "queueingStrategy") @kube.Schema(rename: "queueingStrategy") pub queueing_strategy: QueueingStrategy = .BestEffortFIFO,
+}
+
+/// `BestEffortFIFO` lets those that fit go ahead, so a large Job can wait for a long time. `StrictFIFO`
+/// makes them wait too.
+@derive(std.Json, Copy, Eq, kube.Schema)
+pub enum QueueingStrategy { BestEffortFIFO, StrictFIFO }
+
+@derive(std.Json, Eq, kube.Schema)
+pub struct ClusterQueueStatus {
+    /// The Jobs that may run. This is what counts, not which Jobs are running.
+    pub reservations: Vec<Reservation> = [],
+    @std.Json(rename: "pendingWorkloads") @kube.Schema(rename: "pendingWorkloads") pub pending_workloads: i64 = 0,
+    @std.Json(rename: "admittedWorkloads") @kube.Schema(rename: "admittedWorkloads") pub admitted_workloads: i64 = 0,
+}
+
+/// Room that's kept for one Job until it finishes.
+@derive(std.Json, Eq, kube.Schema)
+pub struct Reservation {
+    @std.Json(rename: "namespace") @kube.Schema(rename: "namespace") pub ns: str,
+    pub name: str,
+    /// Tells it from a later Job with the same name.
+    pub uid: str,
+    pub requests: Map<str, kube.Quantity>,
+}
+
+impl kube.Object for ClusterQueue { fn metadata(x: ClusterQueue) -> kube.ObjectMeta { x.metadata.clone() } }
+
+impl kube.Resource for ClusterQueue {
+    fn resource_type() -> kube.ResourceType {
+        kube.ResourceType { group: "queue.example.com", version: "v1", kind: "ClusterQueue", plural: "clusterqueues", scope: .Cluster }
+    }
+}
+
+/// What `deploy/crd.json` should hold.
+pub fn cluster_queue_crd() -> str {
+    kube.crd<ClusterQueue>(kube.CrdOptions {
+        short_names: ["cq"],
+        columns: [("Pending", "integer", ".status.pendingWorkloads"), ("Admitted", "integer", ".status.admittedWorkloads")],
+    })
+}

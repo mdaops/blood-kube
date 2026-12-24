@@ -1,0 +1,50 @@
+/// The admission webhooks for Jobs that name a queue.
+namespace job_queue
+
+pub const MUTATE_PATH: str = "/mutate-batch-v1-job"
+
+pub const VALIDATE_PATH: str = "/validate-batch-v1-job"
+
+/// Suspends new Jobs, so that they don't start before the queue has had a look, and denies what would
+/// get round the queue. Warns about Jobs that will never start.
+pub layer JobWebhooks: kube.runtime.Admission needs { kube.Server } {
+    fn handle(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse {
+        try { if req.path == MUTATE_PATH { suspend_new_job(req)? } else { validate_job(req)? } } catch {
+            err => .Denied("can't check this Job: ${err.describe()}")
+        }
+    }
+}
+
+priv fn suspend_new_job(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse fails { kube.Error } {
+    if req.operation != .Create { return .Allowed }
+    let job: kube.batch.v1.Job = req.read<kube.batch.v1.Job>()?
+    if !job.metadata.labels.contains(QUEUE_NAME_LABEL) { return .Allowed }
+    job.spec.suspend = .Some(true)
+    req.patched(job)?
+}
+
+priv fn validate_job(req: kube.runtime.AdmissionRequest) -> kube.runtime.AdmissionResponse needs { kube.Server } fails { kube.Error } {
+    if req.object.is_none() { return .Allowed }
+    let job: kube.batch.v1.Job = req.read<kube.batch.v1.Job>()?
+    if req.old_object is .Some(object) {
+        let old_job: kube.batch.v1.Job = object.read<kube.batch.v1.Job>()?
+        let (old_name, name) = (old_job.metadata.labels.lookup(QUEUE_NAME_LABEL), job.metadata.labels.lookup(QUEUE_NAME_LABEL))
+        // It would keep running while its queue gives its room to another.
+        if old_name != name && !is_suspended(old_job) && !is_finished(old_job) { return .Denied("a Job can't change its queue while it runs: suspend it first") }
+        if old_name == name { return .Allowed }
+    }
+    let .Some(queue_name) = job.metadata.labels.lookup(QUEUE_NAME_LABEL) else { return .Allowed }
+    if job.metadata.labels.lookup(PRIORITY_LABEL) is .Some(priority) {
+        let number = try { std.num.parse_u64(priority)?; true } catch { _ => false }
+        if !number { return .Denied("the label $PRIORITY_LABEL must be a whole number from 0, not \"$priority\"") }
+    }
+    let requests = job_requests(job)?
+    let queues: kube.Api<ClusterQueue> = kube.Api.all()
+    let .Some(queue) = queues.get_opt(queue_name)? else { return warn("there's no ClusterQueue called $queue_name yet, so this Job will wait for one") }
+    if fits(requests, queue.spec.nominal_quota) { return .Allowed }
+    let missing = requests.keys().filter { resource => !queue.spec.nominal_quota.contains(resource) }
+    if !missing.is_empty() { return warn("this Job will never start, because $queue_name has no quota for ${std.text.join(missing, ", ")}") }
+    warn("this Job will never start, because it requests more than all of $queue_name")
+}
+
+priv fn warn(message: str) -> kube.runtime.AdmissionResponse { kube.runtime.AdmissionResponse.Allowed.with_warnings([message.clone()]) }

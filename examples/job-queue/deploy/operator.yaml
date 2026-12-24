@@ -1,0 +1,109 @@
+# The operator, in a namespace of its own, and what it may do. Apply crd.json first.
+#
+# Its webhooks need a Secret called `job-queue-tls` with a certificate for `job-queue.job-queue.svc`, and
+# its authority in place of CA_BUNDLE below, in base64. e2e.sh makes both. In real use, let cert-manager do it.
+apiVersion: v1
+kind: Namespace
+metadata: {name: job-queue}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: job-queue, namespace: job-queue}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: job-queue}
+rules:
+  - apiGroups: [queue.example.com]
+    resources: [clusterqueues]
+    verbs: [get, list, watch]
+  - apiGroups: [queue.example.com]
+    resources: [clusterqueues/status]
+    verbs: [update]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: job-queue}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: job-queue}
+subjects: [{kind: ServiceAccount, name: job-queue, namespace: job-queue}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: job-queue, namespace: job-queue}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: job-queue, namespace: job-queue}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: job-queue}
+subjects: [{kind: ServiceAccount, name: job-queue, namespace: job-queue}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: job-queue, namespace: job-queue}
+spec:
+  selector: {app: job-queue}
+  ports: [{port: 443, targetPort: 9443}]
+---
+# Two copies. Both serve the webhooks, and one works on the queues.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: job-queue, namespace: job-queue}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: job-queue}}
+  template:
+    metadata: {labels: {app: job-queue}}
+    spec:
+      serviceAccountName: job-queue
+      containers:
+        - name: operator
+          image: job-queue
+          imagePullPolicy: IfNotPresent
+          args: [--port, "8080", --cert-dir, /tls]
+          ports: [{name: http, containerPort: 8080}, {name: webhooks, containerPort: 9443}]
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 20}
+          readinessProbe: {tcpSocket: {port: webhooks}, periodSeconds: 5}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes: [{name: tls, secret: {secretName: job-queue-tls}}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: {name: job-queue}
+webhooks:
+  - name: mutate.job.queue.example.com
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: 5
+    failurePolicy: Fail
+    clientConfig: {service: {namespace: job-queue, name: job-queue, path: /mutate-batch-v1-job}, caBundle: CA_BUNDLE}
+    rules: [{apiGroups: [batch], apiVersions: [v1], resources: [jobs], operations: [CREATE]}]
+    # Other Jobs mustn't depend on this program.
+    objectSelector: {matchExpressions: [{key: queue.example.com/queue-name, operator: Exists}]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: {name: job-queue}
+webhooks:
+  - name: validate.job.queue.example.com
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: 5
+    failurePolicy: Fail
+    clientConfig: {service: {namespace: job-queue, name: job-queue, path: /validate-batch-v1-job}, caBundle: CA_BUNDLE}
+    rules: [{apiGroups: [batch], apiVersions: [v1], resources: [jobs], operations: [CREATE, UPDATE]}]
+    objectSelector: {matchExpressions: [{key: queue.example.com/queue-name, operator: Exists}]}
