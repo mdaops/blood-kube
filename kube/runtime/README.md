@@ -33,7 +33,8 @@ kube.runtime.run(controller) { req, cache => try reconcile(req, cache) }?
 - The callback gets the object as last seen, which can be a moment out of date, or `.None` once it has gone. It isn't
   called until everything has been listed, so `.None` never means "not seen yet".
 - Owner references only work within a namespace. Across namespaces, put the owner's `namespace/name` in an annotation
-  and use `Link.Annotation`.
+  and use `Link.Annotation`. `Link.Label` finds an owner by the name in a label. Go and kube-rs take a function here,
+  which Blood can't store.
 - Dropped watches resume, expired ones list again, and an object that fails is retried with growing waits.
 - Until the first list works, a 403 or 404 ends the program, because the permissions or the type are probably missing.
 - `serve` stops on `SIGTERM` and hands over the lease before exiting.

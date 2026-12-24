@@ -97,6 +97,7 @@ pub fn Api.get<K: Object + std.Json>(a: Api<K>, name: str) -> K needs { kube.Ser
 pub fn Api.get_opt<K: Object + std.Json>(a: Api<K>, name: str) -> Option<K> needs { kube.Server } fails { Error } {
     let reply = kube.Server.call(Request { verb: .Get, path: a.path_of(name)? })?
     let body = try { ok_body(reply)? } catch { e => if e.is_not_found() { return .None } else { fail e } }
+    
     .Some(decode<K>(body)?)
 }
 

@@ -1,0 +1,165 @@
+/// Amounts such as `500m`, `1.5` or `2Gi`, as Go's `resource.Quantity` reads and writes them.
+///
+/// The generated types keep amounts as text. Use `Quantity.parse` to add and compare them, or `Quantity`
+/// itself as a field of your own types.
+namespace kube
+
+@derive(Copy, Eq)
+pub enum QuantityFormat { DecimalSI, BinarySI, DecimalExponent }
+
+/// `value` times ten to the power of `scale`, exactly. It holds about 18 digits, which is more than any
+/// real amount has. Nothing smaller than a billionth: like Go, it rounds those up.
+@derive(Copy)
+pub struct Quantity { priv value: i64, priv scale: i32, priv format: QuantityFormat }
+
+pub fn Quantity.zero() -> Quantity { Quantity { value: 0, scale: 0, format: .DecimalSI } }
+
+pub fn Quantity.parse(text: str) -> Quantity fails { Error } {
+    try { parse_quantity(text)? } catch { _ => fail Error.Invalid { detail: "\"$text\" isn't a quantity, such as 500m, 1.5 or 2Gi, or is too large" } }
+}
+
+pub fn Quantity.add(a: Quantity, b: Quantity) -> Quantity fails { Error } {
+    let scale = std.num.min<i32>(a.scale, b.scale)
+    try {
+        let value = std.i64.checked_add(raised(a.value, a.scale - scale)?, raised(b.value, b.scale - scale)?)?
+        // Zero has no format worth keeping.
+        tidied(Quantity { value, scale, format: if a.value == 0 { b.format } else { a.format } })
+    } catch { std.Overflow {} => fail Error.Invalid { detail: "${a.to_text()} and ${b.to_text()} are too large to add" } }
+}
+
+/// `amount` times `n`.
+pub fn Quantity.times(q: Quantity, n: i64) -> Quantity fails { Error } {
+    try { tidied(Quantity { value: std.i64.checked_mul(q.value, n)?, ..q }) } catch {
+        std.Overflow {} => fail Error.Invalid { detail: "$n times ${q.to_text()} is too large" },
+    }
+}
+
+impl std.Eq for Quantity { fn eq(a: Self, b: Self) -> bool { std.Ord.cmp(a, b) == std.Ordering.Equal } }
+
+impl std.Ord for Quantity {
+    fn cmp(a: Self, b: Self) -> std.Ordering {
+        let scale = std.num.min<i32>(a.scale, b.scale)
+        // Without room to raise one of them, it's by far the larger in size, so its sign decides.
+        let x = try { raised(a.value, a.scale - scale)? } catch { std.Overflow {} => return if a.value > 0 { .Greater } else { .Less } }
+        let y = try { raised(b.value, b.scale - scale)? } catch { std.Overflow {} => return if b.value > 0 { .Less } else { .Greater } }
+        x.cmp(y)
+    }
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// As Kubernetes would write it: `1Gi` rather than `1024Mi`, and `1500m` rather than `1.5`.
+pub fn Quantity.to_text(q: Quantity) -> str {
+    let t = tidied(q)
+    if t.value == 0 { return "0" }
+    if t.format == .BinarySI {
+        // Only whole amounts of a kibi or more have a binary suffix.
+        let whole: Option<i64> = if t.scale < 0 { .None } else { try { Option<i64>.Some(raised(t.value, t.scale)?) } catch { std.Overflow {} => Option<i64>.None } }
+        if whole is .Some(n) {
+            if n >= 1_024 || n <= -1_024 {
+                let left = n
+                let power: u64 = 0
+                while left % 1_024 == 0 && power < 6 { left /= 1_024; power += 1 }
+                return "$left${BINARY[power]}"
+            }
+        }
+    }
+    // The power of ten has to be a multiple of three.
+    let value = t.value
+    let scale = t.scale
+    let zeros = ""
+    while scale % 3 != 0 { zeros.push("0"); scale -= 1 }
+    if t.format != .DecimalExponent && scale <= 18 { return "$value$zeros${DECIMAL[((scale + 9) / 3).to_u64()]}" }
+    if scale == 0 { "$value$zeros" } else { "$value${zeros}e$scale" }
+}
+
+impl std.Show for Quantity { fn show(q: Self, mut out: str) { out.push(q.to_text()) } }
+
+impl std.Json for Quantity {
+    fn to_json(q: Self, mut out: [u8], mut at: u64) { std.Json.to_json(q.to_text(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    /// Kubernetes takes numbers too, such as `cpu: 2`.
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        at = std.json.skip_ws(bytes, at)
+        let start = at
+        let text = ""
+        if at < bytes.len && bytes[at] == '"' { text = std.Json.from_json_at(bytes, mut at, depth)? } else {
+            let _: f64 = std.Json.from_json_at(bytes, mut at, depth)?
+            text = std.text.from_utf8_slice(bytes[start..at]) ?? ""
+        }
+        try { Quantity.parse(text.trim())? } catch { _ => fail std.json.Bad { at: start, expected: "quantity", found: .Other } }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "quantity", found: .Missing } }
+}
+
+impl Schema for Quantity {
+    fn schema() -> str {
+        "{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\"}],\"pattern\":${std.json.encode(QUANTITY_PATTERN)},\"x-kubernetes-int-or-string\":true}"
+    }
+}
+
+/// The one that `controller-gen` puts in CRDs.
+priv const QUANTITY_PATTERN: str = "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+
+/// From a billionth up, in steps of a thousand.
+priv const DECIMAL: [str; 10] = ["n", "u", "m", "", "k", "M", "G", "T", "P", "E"]
+
+priv const BINARY: [str; 7] = ["", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei"]
+
+/// `value` times ten to the power of `by`, which isn't negative.
+priv fn raised(value: i64, by: i32) -> i64 fails { std.Overflow } {
+    let out = value
+    if out == 0 { return 0 }
+    for _ in 0..by { out = std.i64.checked_mul(out, 10)? }
+    out
+}
+
+/// The same amount with as few digits as it takes, and nothing smaller than a billionth.
+priv fn tidied(q: Quantity) -> Quantity {
+    let t = q
+    if t.value == 0 { t.scale = 0; return t }
+    let inexact = false
+    while t.scale < -9 {
+        inexact = inexact || t.value % 10 != 0
+        t.value /= 10
+        t.scale += 1
+    }
+    if inexact { t.value += if q.value > 0 { 1 } else { -1 } }
+    while t.value % 10 == 0 { t.value /= 10; t.scale += 1 }
+    t
+}
+
+priv struct NotQuantity {}
+
+priv fn parse_quantity(text: str) -> Quantity fails { NotQuantity, std.Overflow } {
+    let i: u64 = 0
+    let negative = text.starts_with("-")
+    if negative || text.starts_with("+") { i = 1 }
+    let value: i64 = 0
+    let scale: i32 = 0
+    let digits: u64 = 0
+    let after_point = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '.' && !after_point { after_point = true } else {
+            if c < '0' || c > '9' { break }
+            value = std.i64.checked_add(std.i64.checked_mul(value, 10)?, (c - '0').to_i64())?
+            if after_point { scale -= 1 }
+            digits += 1
+        }
+        i += 1
+    }
+    if digits == 0 || !text.is_ascii() { fail NotQuantity {} }
+    if negative { value = -value }
+    let suffix = text[i..text.len()].clone()
+    for p in 0..DECIMAL.len() { if DECIMAL[p] == suffix { return tidied(Quantity { value, scale: scale + (p.to_i64() * 3 - 9).to_i32(), format: .DecimalSI }) } }
+    for p in 1..BINARY.len() {
+        if BINARY[p] != suffix { continue }
+        for _ in 0..p { value = std.i64.checked_mul(value, 1_024)? }
+        return tidied(Quantity { value, scale, format: .BinarySI })
+    }
+    if !suffix.starts_with("e") && !suffix.starts_with("E") { fail NotQuantity {} }
+    let power = try { std.num.parse_i64(if suffix[1..suffix.len()].starts_with("+") { suffix[2..suffix.len()].clone() } else { suffix[1..suffix.len()].clone() })? } catch { _ => fail NotQuantity {} }
+    // Far beyond anything that fits, and safe to add to the scale.
+    if power > 1_000 || power < -1_000 { fail std.Overflow {} }
+    tidied(Quantity { value, scale: scale + power.to_i32(), format: .DecimalExponent })
+}

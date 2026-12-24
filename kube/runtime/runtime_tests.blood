@@ -524,3 +524,15 @@ test "a leader stops at its deadline, not a while after" {
         assert !overlap(all)
     }
 }
+
+test "a label links by name alone" {
+    let maps: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.ConfigMap>()
+    let nodes: kube.ResourceType = kube.Resource.resource_type<kube.core.v1.Namespace>()
+    let meta = kube.ObjectMeta.named("x")
+    meta.ns = "d"
+    assert linked(meta, .Label { name: "queue" }, maps).is_none()
+    meta.labels.insert("queue", "")
+    assert linked(meta, .Label { name: "queue" }, maps).is_none()
+    meta.labels.insert("queue", "q")
+    assert linked(meta, .Label { name: "queue" }, maps) == .Some("d/q") && linked(meta, .Label { name: "queue" }, nodes) == .Some("/q")
+}
